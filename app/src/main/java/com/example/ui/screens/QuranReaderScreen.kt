@@ -68,6 +68,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
@@ -79,12 +80,14 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
+import com.example.audio.OfflineDownloadScope
 import com.example.audio.QuranAudioPlayerManager
 import com.example.audio.QuranReciter
 import com.example.data.OfflineQuranDatabase
 import com.example.data.OfflineVerse
 import com.example.data.QuranDataHelper
 import com.example.data.QuranSearchResult
+import com.example.data.local.AppDiagnosticLogger
 import com.example.ui.theme.AmiriFontFamily
 import com.example.ui.theme.AmiriQuranFontFamily
 import com.example.ui.theme.EmeraldGreen
@@ -92,6 +95,7 @@ import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.GoldBorder
 import com.example.ui.theme.RoyalNavyDark
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 // Keep helper for URL compatibility if needed by tests
 fun parsePageFromUrl(url: String?): Int? {
@@ -183,8 +187,12 @@ fun QuranReaderScreen(
         mutableStateOf(quranPrefs.getBoolean("ayah_by_ayah_mode", false))
     }
     var fontScaleSp by remember(backupVersion) {
-        mutableFloatStateOf(quranPrefs.getFloat("mushaf_font_size_sp_v2", 28f).coerceIn(20f, 38f))
+        mutableFloatStateOf(quranPrefs.getFloat("mushaf_font_size_sp_v2", 26f).coerceIn(18f, 34f))
     }
+    var fontSliderOffsetSp by remember(backupVersion) {
+        mutableFloatStateOf(quranPrefs.getFloat("mushaf_font_slider_offset_sp", 0f).coerceIn(-6f, 6f))
+    }
+    var showFontSizeSlider by remember { mutableStateOf(false) }
     var fontZoomStep by remember(backupVersion) {
         mutableIntStateOf(quranPrefs.getInt("mushaf_font_zoom_step", 0).coerceIn(0, 4))
     }
@@ -341,7 +349,7 @@ fun QuranReaderScreen(
 
     val pageBgColor = if (isNightMushafMode) Color(0xFF0B1520) else Color(0xFFF6F7F9)
     val pageCardColor = if (isNightMushafMode) Color(0xFF101F2E) else Color(0xFFFFFFFF)
-    val textColor = if (isNightMushafMode) Color(0xFFF5EFE0) else Color(0xFF111111)
+    val textColor = if (isNightMushafMode) Color(0xFFF5EFE0) else Color(0xFF1A1A1A)
     val secondaryTextColor = if (isNightMushafMode) Color(0xFFB8C7D9) else Color(0xFF4B5563)
 
     Box(
@@ -544,9 +552,12 @@ fun QuranReaderScreen(
                                     )
                                 }
 
-                                // Audio & Reciter Settings Button (mp3quran.net)
+                                // Audio & Reciter + Offline Download Settings Button (mp3quran.net)
                                 OutlinedButton(
-                                    onClick = { showAudioSettingsDialog = true },
+                                    onClick = {
+                                        AppDiagnosticLogger.logClick("المصحف", "زر القارئ والتحميل أوفلاين", "صفحة $currentPage")
+                                        showAudioSettingsDialog = true
+                                    },
                                     shape = RoundedCornerShape(10.dp),
                                     border = BorderStroke(1.dp, EmeraldGreen),
                                     colors = ButtonDefaults.outlinedButtonColors(
@@ -559,13 +570,13 @@ fun QuranReaderScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Headphones,
-                                        contentDescription = "إعدادات القارئ والتكرار",
+                                        contentDescription = "إعدادات القارئ والتحميل أوفلاين",
                                         tint = GoldAccent,
                                         modifier = Modifier.size(15.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = "القارئ والتكرار",
+                                        text = "القارئ / تحميل",
                                         fontSize = 11.5.sp,
                                         color = GoldAccent,
                                         fontWeight = FontWeight.Bold
@@ -578,6 +589,11 @@ fun QuranReaderScreen(
                                 IconButton(
                                     onClick = {
                                         isAyahByAyahMode = !isAyahByAyahMode
+                                        AppDiagnosticLogger.logClick(
+                                            "المصحف",
+                                            "تبديل طريقة العرض",
+                                            if (isAyahByAyahMode) "وضع آية بآية" else "وضع صفحة المصحف"
+                                        )
                                         quranPrefs.edit().putBoolean("ayah_by_ayah_mode", isAyahByAyahMode).apply()
                                     },
                                     modifier = Modifier.size(32.dp)
@@ -590,39 +606,52 @@ fun QuranReaderScreen(
                                     )
                                 }
 
-                                // Font Size Cycle Button (works in both Single-Page Mushaf Mode & Ayah-by-Ayah Mode)
+                                // Font Size Enlarge / Slider Toggle Button (44dp icon-only button)
+                                // Tapping opens the font size control AND if closed with 0 offset, immediately enlarges by +2sp or toggles the slider panel
                                 IconButton(
                                     onClick = {
-                                        fontZoomStep = (fontZoomStep + 1) % 5
-                                        fontScaleSp = when (fontZoomStep) {
-                                            0 -> 28f
-                                            1 -> 30f
-                                            2 -> 33f
-                                            3 -> 36f
-                                            else -> 24f
+                                        if (!showFontSizeSlider) {
+                                            showFontSizeSlider = true
+                                            // If currently at 0f, immediately step up by +2f so user sees instant font enlargement on first tap
+                                            if (fontSliderOffsetSp == 0f) {
+                                                val newOffset = 2.0f
+                                                fontSliderOffsetSp = newOffset
+                                                fontScaleSp = (26f + newOffset).coerceIn(14f, 44f)
+                                                quranPrefs.edit()
+                                                    .putFloat("mushaf_font_slider_offset_sp", newOffset)
+                                                    .putFloat("mushaf_font_size_sp_v2", fontScaleSp)
+                                                    .apply()
+                                                AppDiagnosticLogger.logFont("تكبير الخط (شريط علوي)", "تم التكبير إلى +2sp ($fontScaleSp sp)")
+                                            } else {
+                                                AppDiagnosticLogger.logFont("فتح شريط حجم الخط", "الإزاحة الحالية: $fontSliderOffsetSp sp")
+                                            }
+                                        } else {
+                                            // If panel is already open, tapping the icon cycles enlargement (+2 -> +4 -> +6 -> +8 -> 0)
+                                            val nextOffset = when {
+                                                fontSliderOffsetSp < 2f -> 2f
+                                                fontSliderOffsetSp < 4f -> 4f
+                                                fontSliderOffsetSp < 6f -> 6f
+                                                fontSliderOffsetSp < 8f -> 8f
+                                                else -> 0f
+                                            }
+                                            fontSliderOffsetSp = nextOffset
+                                            fontScaleSp = (26f + nextOffset).coerceIn(14f, 44f)
+                                            quranPrefs.edit()
+                                                .putFloat("mushaf_font_slider_offset_sp", nextOffset)
+                                                .putFloat("mushaf_font_size_sp_v2", fontScaleSp)
+                                                .apply()
+                                            AppDiagnosticLogger.logFont("تغيير حجم الخط بالزر", "الإزاحة الجديدة: $nextOffset sp")
                                         }
-                                        quranPrefs.edit()
-                                            .putInt("mushaf_font_zoom_step", fontZoomStep)
-                                            .putFloat("mushaf_font_size_sp_v2", fontScaleSp)
-                                            .apply()
-                                        val zoomLabel = when (fontZoomStep) {
-                                            0 -> "حجم الخط: تلقائي (صفحة كاملة)"
-                                            1 -> "حجم الخط: تكبير متوسط (+1)"
-                                            2 -> "حجم الخط: تكبير كبير (+2)"
-                                            3 -> "حجم الخط: تكبير كبير جداً (+3)"
-                                            else -> "حجم الخط: تصغير مريح"
-                                        }
-                                        Toast.makeText(context, zoomLabel, Toast.LENGTH_SHORT).show()
                                     },
                                     modifier = Modifier
-                                        .size(32.dp)
+                                        .size(44.dp)
                                         .testTag("mushaf_font_size_button")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.FormatSize,
                                         contentDescription = "حجم الخط",
-                                        tint = if (fontZoomStep == 0) GoldAccent else EmeraldGreen,
-                                        modifier = Modifier.size(18.dp)
+                                        tint = if (showFontSizeSlider || fontSliderOffsetSp != 0f) EmeraldGreen else GoldAccent,
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
 
@@ -630,9 +659,10 @@ fun QuranReaderScreen(
                                 IconButton(
                                     onClick = {
                                         isNightMushafMode = !isNightMushafMode
+                                        AppDiagnosticLogger.logClick("المصحف", "تبديل الوضع الليلي", "ليلي=$isNightMushafMode")
                                         quranPrefs.edit().putBoolean("night_mushaf_mode", isNightMushafMode).apply()
                                     },
-                                    modifier = Modifier.size(32.dp)
+                                    modifier = Modifier.size(44.dp)
                                 ) {
                                     Icon(
                                         imageVector = if (isNightMushafMode) Icons.Default.LightMode else Icons.Default.DarkMode,
@@ -648,7 +678,10 @@ fun QuranReaderScreen(
 
                         // Row 3: Concise Dedicated Full-Screen Mushaf Button
                         Button(
-                            onClick = { onToggleFullScreen(true) },
+                            onClick = {
+                                AppDiagnosticLogger.logClick("المصحف", "تفعيل وضع ملء الشاشة", "صفحة $currentPage")
+                                onToggleFullScreen(true)
+                            },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = RoyalNavyDark,
                                 contentColor = EmeraldGreen
@@ -679,7 +712,7 @@ fun QuranReaderScreen(
                 }
             }
 
-            // Active Online Audio Player Control Bar (shown only when streaming or loading or error)
+            // Active Online/Offline Audio Player Control Bar (shown only when streaming or loading or error)
             AnimatedVisibility(
                 visible = audioPlaybackState.isPlaying || audioPlaybackState.isLoading || audioPlaybackState.errorMessage != null,
                 enter = fadeIn() + expandVertically(),
@@ -700,11 +733,12 @@ fun QuranReaderScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
+                                val modeTag = if (audioPlaybackState.isPlayingOfflineFile) "أوفلاين ✓" else "أونلاين"
                                 Text(
                                     text = if (audioPlaybackState.isFullSurahMode)
-                                        "بث مباشر للسورة كاملة: سورة ${audioPlaybackState.currentSurahNameAr}"
+                                        "تلاوة السورة كاملة ($modeTag): سورة ${audioPlaybackState.currentSurahNameAr}"
                                     else
-                                        "سورة ${audioPlaybackState.currentSurahNameAr} • الآية ${toArabicIndicDigits(audioPlaybackState.currentAyahNumber)}",
+                                        "سورة ${audioPlaybackState.currentSurahNameAr} • الآية ${toArabicIndicDigits(audioPlaybackState.currentAyahNumber)} ($modeTag)",
                                     color = GoldAccent,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.sp,
@@ -888,16 +922,60 @@ fun QuranReaderScreen(
                         verses = versesOnThisPage,
                         isAyahByAyahMode = isAyahByAyahMode,
                         fontScaleSp = fontScaleSp,
+                        fontSliderOffsetSp = fontSliderOffsetSp,
+                        showFontSizeSlider = showFontSizeSlider,
+                        onToggleFontSizeSlider = {
+                            if (!showFontSizeSlider) {
+                                showFontSizeSlider = true
+                                // If currently at 0f, immediately step up by +2f so user sees instant font enlargement
+                                if (fontSliderOffsetSp == 0f) {
+                                    val newOffset = 2.0f
+                                    fontSliderOffsetSp = newOffset
+                                    fontScaleSp = (26f + newOffset).coerceIn(14f, 44f)
+                                    quranPrefs.edit()
+                                        .putFloat("mushaf_font_slider_offset_sp", newOffset)
+                                        .putFloat("mushaf_font_size_sp_v2", fontScaleSp)
+                                        .apply()
+                                    AppDiagnosticLogger.logFont("تكبير الخط من رأس الصفحة", "تم التكبير الفوري إلى +2sp")
+                                } else {
+                                    AppDiagnosticLogger.logFont("إظهار شريط حجم الخط", "الإزاحة الحالية: $fontSliderOffsetSp sp")
+                                }
+                            } else {
+                                showFontSizeSlider = false
+                                AppDiagnosticLogger.logFont("إخفاء شريط حجم الخط", "الإزاحة المحفوظة: $fontSliderOffsetSp sp")
+                            }
+                        },
+                        onFontSliderOffsetChange = { newOffset ->
+                            val quantized = ((newOffset * 2f).toInt() / 2f).coerceIn(-6f, 14f)
+                            fontSliderOffsetSp = quantized
+                            fontScaleSp = (26f + quantized).coerceIn(14f, 44f)
+                            quranPrefs.edit()
+                                .putFloat("mushaf_font_slider_offset_sp", quantized)
+                                .putFloat("mushaf_font_size_sp_v2", fontScaleSp)
+                                .apply()
+                            AppDiagnosticLogger.logFont("تعديل حجم خط المصحف", "الإزاحة: $quantized sp • الحجم الأساسي: $fontScaleSp sp")
+                        },
                         fontZoomStep = fontZoomStep,
                         pageCardColor = pageCardColor,
                         textColor = textColor,
                         secondaryTextColor = secondaryTextColor,
                         isNightMode = isNightMushafMode,
                         isFullScreen = isFullScreen,
-                        onExitFullScreen = { onToggleFullScreen(false) },
-                        onOpenSearch = { showSearchDialog = true },
+                        onExitFullScreen = {
+                            AppDiagnosticLogger.logClick("المصحف", "خروج من ملء الشاشة", "صفحة $pageNum")
+                            onToggleFullScreen(false)
+                        },
+                        onToggleFullScreen = {
+                            AppDiagnosticLogger.logClick("المصحف", "تبديل ملء الشاشة", "الحالة الجديدة: ${!isFullScreen}")
+                            onToggleFullScreen(!isFullScreen)
+                        },
+                        onOpenSearch = {
+                            AppDiagnosticLogger.logClick("المصحف", "فتح البحث", "صفحة $pageNum")
+                            showSearchDialog = true
+                        },
                         onPreviousPage = {
                             if (pageNum > 1) {
+                                AppDiagnosticLogger.logMushaf("الانتقال للصفحة السابقة", "من $pageNum إلى ${pageNum - 1}")
                                 coroutineScope.launch {
                                     pagerState.animateScrollToPage(pageNum - 2)
                                 }
@@ -905,6 +983,7 @@ fun QuranReaderScreen(
                         },
                         onNextPage = {
                             if (pageNum < 604) {
+                                AppDiagnosticLogger.logMushaf("الانتقال للصفحة التالية", "من $pageNum إلى ${pageNum + 1}")
                                 coroutineScope.launch {
                                     pagerState.animateScrollToPage(pageNum)
                                 }
@@ -929,10 +1008,12 @@ fun QuranReaderScreen(
 
                             if (lastTappedVerseKey == clickedKey && (nowMs - lastTapTimestampMs) <= 550L) {
                                 // Double tap (ضغطتان متتاليتان): Open the floating Ayah action menu
+                                AppDiagnosticLogger.logMushaf("ضغطتان على آية (فتح القائمة)", "سورة ${clickedVerse.surahNameAr} آية ${clickedVerse.ayahNumber}")
                                 floatingPopoverVerse = clickedVerse
                                 lastTapTimestampMs = 0L
                             } else {
-                                // Single tap (ضغطة واحدة): Highlight Ayah with strong light-gray reading focus only
+                                // Single tap (ضغطة واحدة): Highlight Ayah with reading focus only
+                                AppDiagnosticLogger.logMushaf("تحديد آية للقراءة", "سورة ${clickedVerse.surahNameAr} آية ${clickedVerse.ayahNumber}")
                                 lastTappedVerseKey = clickedKey
                                 lastTapTimestampMs = nowMs
                             }
@@ -945,10 +1026,12 @@ fun QuranReaderScreen(
                                 .putString("focused_verse_key_$activeTrackId", clickedKey)
                                 .apply()
                             persistAutoStopPoint(doubleTappedVerse.surahNameAr, doubleTappedVerse.ayahNumber, doubleTappedVerse.page)
+                            AppDiagnosticLogger.logMushaf("ضغط مزدوج على آية", "سورة ${doubleTappedVerse.surahNameAr} آية ${doubleTappedVerse.ayahNumber}")
                             floatingPopoverVerse = doubleTappedVerse
                         },
                         onWordLongPressed = { surahNum, ayahNum, wordIdx1Based, totalWordsInAyah, wordText ->
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            AppDiagnosticLogger.logMushaf("ضغطة مطولة على كلمة لنطقها", "الكلمة: $wordText ($surahNum:$ayahNum)")
                             QuranAudioPlayerManager.playSingleWordTwice(
                                 context = context,
                                 surahNumber = surahNum,
@@ -1348,26 +1431,23 @@ fun QuranReaderScreen(
                         }
 
                         if (isFullScreen) {
-                            OutlinedButton(
+                            OutlinedIconButton(
                                 onClick = {
                                     floatingPopoverVerse = null
                                     onToggleFullScreen(false)
                                 },
                                 shape = RoundedCornerShape(12.dp),
                                 border = BorderStroke(1.dp, GoldAccent),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = GoldAccent),
                                 modifier = Modifier
-                                    .height(40.dp)
+                                    .size(44.dp)
                                     .testTag("exit_fullscreen_mushaf_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.FullscreenExit,
-                                    contentDescription = "تصغير الشاشة",
+                                    contentDescription = "خروج من ملء الشاشة",
                                     tint = GoldAccent,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("تصغير", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -2270,6 +2350,22 @@ private fun QuranAudioSettingsDialog(
 ) {
     val context = LocalContext.current
     val playbackState by QuranAudioPlayerManager.playbackState.collectAsState()
+    val downloadState by QuranAudioPlayerManager.downloadState.collectAsState()
+
+    val currentJuzEstimate = remember(currentPage) {
+        (((currentPage - 1) / 20) + 1).coerceIn(1, 30)
+    }
+    var selectedOfflineTab by remember { mutableStateOf(OfflineDownloadScope.SINGLE_SURAH) }
+    var selectedSurahToDownload by remember(currentSurahNumber) {
+        mutableIntStateOf(currentSurahNumber.coerceIn(1, 114))
+    }
+    var selectedJuzToDownload by remember(currentJuzEstimate) {
+        mutableIntStateOf(currentJuzEstimate.coerceIn(1, 30))
+    }
+
+    LaunchedEffect(playbackState.selectedReciter.id) {
+        QuranAudioPlayerManager.refreshOfflineStorageStats(context, playbackState.selectedReciter)
+    }
 
     val repeatOptions = listOf(
         1 to "مرة واحدة (1x)",
@@ -2285,13 +2381,13 @@ private fun QuranAudioSettingsDialog(
         title = {
             Column {
                 Text(
-                    text = "إعدادات مشغل التلاوة الصوتية (mp3quran.net)",
+                    text = "مشغل التلاوة والتحميل أوفلاين بأصوات القراء",
                     style = MaterialTheme.typography.titleMedium,
                     color = GoldAccent,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "بث صوتي مباشر أونلاين بدون تحميل على ذاكرة الهاتف",
+                    text = "استماع مباشر أو تحميل أوفلاين (سورة • جزء • المصحف كاملاً)",
                     style = MaterialTheme.typography.bodySmall,
                     color = EmeraldGreen,
                     fontSize = 11.sp
@@ -2305,7 +2401,20 @@ private fun QuranAudioSettingsDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Full Surah Stream from mp3quran.net Button
+                // Full Surah Stream / Offline Play Button
+                val isCurrentSurahOffline = remember(
+                    playbackState.selectedReciter.id,
+                    currentSurahNumber,
+                    downloadState.downloadedSurahsCount,
+                    downloadState.downloadedAyahsCount
+                ) {
+                    QuranAudioPlayerManager.isSurahDownloadedOffline(
+                        context,
+                        playbackState.selectedReciter.id,
+                        currentSurahNumber
+                    )
+                }
+
                 Button(
                     onClick = {
                         QuranAudioPlayerManager.playFullSurahFromMp3Quran(
@@ -2326,10 +2435,503 @@ private fun QuranAudioSettingsDialog(
                     Icon(Icons.Default.PlayCircleFilled, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "تشغيل سورة $currentSurahNameAr كاملة (mp3quran.net)",
+                        text = if (isCurrentSurahOffline)
+                            "تشغيل سورة $currentSurahNameAr كاملة (متاحة أوفلاين ✓)"
+                        else
+                            "تشغيل سورة $currentSurahNameAr كاملة بصوت ${playbackState.selectedReciter.nameAr}",
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp
                     )
+                }
+
+                // =========================================================================
+                // OFFLINE DOWNLOAD MANAGER SECTION (SURAH / JUZ / FULL MUSHAF)
+                // =========================================================================
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = RoyalNavyDark.copy(alpha = 0.08f),
+                    border = BorderStroke(1.2.dp, GoldAccent),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("offline_audio_download_manager_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "⬇️ تحميل القرآن أوفلاين بدون إنترنت",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = GoldAccent,
+                                    fontSize = 13.sp
+                                )
+                                Text(
+                                    text = "القارئ: الشيخ ${playbackState.selectedReciter.nameAr}",
+                                    fontWeight = FontWeight.Bold,
+                                    color = EmeraldGreen,
+                                    fontSize = 11.5.sp
+                                )
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = EmeraldGreen.copy(alpha = 0.14f),
+                                border = BorderStroke(0.8.dp, EmeraldGreen)
+                            ) {
+                                Text(
+                                    text = String.format(
+                                        Locale.US,
+                                        "%d سورة • %.1f MB",
+                                        downloadState.downloadedSurahsCount,
+                                        downloadState.totalStorageMb
+                                    ),
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = EmeraldGreen,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        // Scope Selector Tabs: 1) سورة فقط  2) جزء كامل  3) المصحف كاملاً
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val scopeTabs = listOf(
+                                OfflineDownloadScope.SINGLE_SURAH to "سورة فقط",
+                                OfflineDownloadScope.JUZ to "جزء كامل",
+                                OfflineDownloadScope.FULL_MUSHAF to "المصحف كاملاً"
+                            )
+                            scopeTabs.forEach { (scope, label) ->
+                                val isTabSelected = selectedOfflineTab == scope
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isTabSelected) EmeraldGreen else Color.Transparent,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isTabSelected) EmeraldGreen else GoldBorder
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            AppDiagnosticLogger.logClick("تحميل أوفلاين", "اختيار تبويب $label")
+                                            selectedOfflineTab = scope
+                                        }
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isTabSelected) Color.White else GoldAccent,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Tab Content
+                        when (selectedOfflineTab) {
+                            OfflineDownloadScope.SINGLE_SURAH -> {
+                                val selectedSurahObj = remember(selectedSurahToDownload) {
+                                    QuranDataHelper.getSurahByNumber(selectedSurahToDownload)
+                                        ?: QuranDataHelper.surahs.first()
+                                }
+                                val isThisSurahDownloaded = remember(
+                                    playbackState.selectedReciter.id,
+                                    selectedSurahToDownload,
+                                    downloadState.downloadedSurahsCount,
+                                    downloadState.downloadedAyahsCount
+                                ) {
+                                    QuranAudioPlayerManager.isSurahDownloadedOffline(
+                                        context,
+                                        playbackState.selectedReciter.id,
+                                        selectedSurahToDownload
+                                    )
+                                }
+
+                                Text(
+                                    text = "اختر السورة لتحميلها أوفلاين (السورة كاملة + آياتها للتكرار):",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.Bold
+                                )
+
+                                // Horizontal scrollable chips of Surahs + prev/next arrows
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    OutlinedIconButton(
+                                        onClick = {
+                                            selectedSurahToDownload = if (selectedSurahToDownload > 1) selectedSurahToDownload - 1 else 114
+                                        },
+                                        border = BorderStroke(1.dp, GoldBorder),
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(Icons.Default.NavigateNext, contentDescription = "السورة السابقة", tint = GoldAccent)
+                                    }
+
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = GoldAccent.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, GoldAccent),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(horizontal = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = "${selectedSurahObj.number}. سورة ${selectedSurahObj.nameArabic}" +
+                                                    if (isThisSurahDownloaded) " (محملة أوفلاين ✓)" else "",
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 13.sp,
+                                            color = if (isThisSurahDownloaded) EmeraldGreen else GoldAccent,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.padding(vertical = 6.dp, horizontal = 8.dp)
+                                        )
+                                    }
+
+                                    OutlinedIconButton(
+                                        onClick = {
+                                            selectedSurahToDownload = if (selectedSurahToDownload < 114) selectedSurahToDownload + 1 else 1
+                                        },
+                                        border = BorderStroke(1.dp, GoldBorder),
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(Icons.Default.NavigateBefore, contentDescription = "السورة التالية", tint = GoldAccent)
+                                    }
+                                }
+
+                                LazyRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    items(QuranDataHelper.surahs) { s ->
+                                        val isPicked = s.number == selectedSurahToDownload
+                                        FilterChip(
+                                            selected = isPicked,
+                                            onClick = { selectedSurahToDownload = s.number },
+                                            label = {
+                                                Text(
+                                                    text = "${s.number}. ${s.nameArabic}",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = GoldAccent,
+                                                selectedLabelColor = Color.White
+                                            )
+                                        )
+                                    }
+                                }
+
+                                Button(
+                                    onClick = {
+                                        QuranAudioPlayerManager.downloadSingleSurahOffline(
+                                            context = context,
+                                            surahNumber = selectedSurahToDownload,
+                                            includeAyahByAyah = true,
+                                            reciter = playbackState.selectedReciter
+                                        )
+                                    },
+                                    enabled = !downloadState.isDownloading,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = EmeraldGreen,
+                                        contentColor = Color.White
+                                    ),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("download_single_surah_offline_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isThisSurahDownloaded) Icons.Default.CheckCircle else Icons.Default.Download,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (isThisSurahDownloaded)
+                                            "سورة ${selectedSurahObj.nameArabic} محملة أوفلاين ✓ (تحديث)"
+                                        else
+                                            "تحميل سورة ${selectedSurahObj.nameArabic} أوفلاين الآن",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+
+                            OfflineDownloadScope.JUZ -> {
+                                val isThisJuzDownloaded = remember(
+                                    playbackState.selectedReciter.id,
+                                    selectedJuzToDownload,
+                                    downloadState.downloadedSurahsCount,
+                                    downloadState.downloadedAyahsCount
+                                ) {
+                                    QuranAudioPlayerManager.isJuzDownloadedOffline(
+                                        context,
+                                        playbackState.selectedReciter.id,
+                                        selectedJuzToDownload
+                                    )
+                                }
+
+                                Text(
+                                    text = "اختر الجزء (1 إلى 30) لتحميل سور وآيات الجزء كاملة أوفلاين:",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.Bold
+                                )
+
+                                LazyRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    items((1..30).toList()) { juzNum ->
+                                        val isPicked = juzNum == selectedJuzToDownload
+                                        FilterChip(
+                                            selected = isPicked,
+                                            onClick = { selectedJuzToDownload = juzNum },
+                                            label = {
+                                                Text(
+                                                    text = "الجزء $juzNum",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = GoldAccent,
+                                                selectedLabelColor = Color.White
+                                            )
+                                        )
+                                    }
+                                }
+
+                                Button(
+                                    onClick = {
+                                        QuranAudioPlayerManager.downloadJuzOffline(
+                                            context = context,
+                                            juzNumber = selectedJuzToDownload,
+                                            reciter = playbackState.selectedReciter
+                                        )
+                                    },
+                                    enabled = !downloadState.isDownloading,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = EmeraldGreen,
+                                        contentColor = Color.White
+                                    ),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("download_juz_offline_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isThisJuzDownloaded) Icons.Default.CheckCircle else Icons.Default.Download,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (isThisJuzDownloaded)
+                                            "الجزء $selectedJuzToDownload محمل أوفلاين ✓ (استكمال/تحديث)"
+                                        else
+                                            "تحميل الجزء $selectedJuzToDownload كاملاً أوفلاين",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+
+                            OfflineDownloadScope.FULL_MUSHAF -> {
+                                val isFullMushafReady = remember(
+                                    playbackState.selectedReciter.id,
+                                    downloadState.downloadedSurahsCount
+                                ) {
+                                    downloadState.downloadedSurahsCount >= 114
+                                }
+
+                                Text(
+                                    text = "تحميل المصحف المرتل كاملاً (114 سورة) بصوت الشيخ ${playbackState.selectedReciter.nameAr} للعمل بدون إنترنت نهائياً:",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.Bold
+                                )
+
+                                Button(
+                                    onClick = {
+                                        QuranAudioPlayerManager.downloadFullMushafOffline(
+                                            context = context,
+                                            reciter = playbackState.selectedReciter
+                                        )
+                                    },
+                                    enabled = !downloadState.isDownloading,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = EmeraldGreen,
+                                        contentColor = Color.White
+                                    ),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("download_full_mushaf_offline_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isFullMushafReady) Icons.Default.CheckCircle else Icons.Default.Download,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (isFullMushafReady)
+                                            "المصحف كاملاً (114 سورة) محمل أوفلاين ✓"
+                                        else
+                                            "تحميل المصحف كاملاً (114 سورة) أوفلاين (${downloadState.downloadedSurahsCount}/114)",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+
+                        // Live Progress Bar during active download
+                        if (downloadState.isDownloading) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = EmeraldGreen.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, EmeraldGreen),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = downloadState.titleAr,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.5.sp,
+                                            color = EmeraldGreen,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = "${downloadState.progressPercent}% (${downloadState.completedFiles}/${downloadState.totalFiles})",
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 11.5.sp,
+                                            color = GoldAccent
+                                        )
+                                    }
+
+                                    LinearProgressIndicator(
+                                        progress = { downloadState.progressFraction },
+                                        color = EmeraldGreen,
+                                        trackColor = GoldBorder.copy(alpha = 0.35f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(7.dp)
+                                            .clip(RoundedCornerShape(50))
+                                    )
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = downloadState.currentItemLabel,
+                                            fontSize = 10.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(
+                                            onClick = { QuranAudioPlayerManager.cancelActiveDownload() },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = "إيقاف التحميل",
+                                                color = MaterialTheme.colorScheme.error,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!downloadState.statusMessage.isNullOrBlank()) {
+                            Text(
+                                text = downloadState.statusMessage!!,
+                                color = EmeraldGreen,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            )
+                        }
+
+                        if (!downloadState.errorMessage.isNullOrBlank()) {
+                            Text(
+                                text = downloadState.errorMessage!!,
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            )
+                        }
+
+                        if (!downloadState.isDownloading && (downloadState.downloadedSurahsCount > 0 || downloadState.downloadedAyahsCount > 0)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "محفوظ أوفلاين: ${downloadState.downloadedSurahsCount} سورة • ${downloadState.downloadedAyahsCount} آية",
+                                    fontSize = 10.5.sp,
+                                    color = GoldAccent,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                TextButton(
+                                    onClick = {
+                                        QuranAudioPlayerManager.deleteOfflineAudioForReciter(
+                                            context,
+                                            playbackState.selectedReciter
+                                        )
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text(
+                                        text = "مسح الملفات المحملة",
+                                        fontSize = 10.5.sp,
+                                        color = MaterialTheme.colorScheme.error,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Repeat Count Section
@@ -2395,7 +2997,7 @@ private fun QuranAudioSettingsDialog(
 
                 // Reciter Selection List
                 Text(
-                    text = "اختر القارئ المفضل (مصدر mp3quran.net):",
+                    text = "اختر القارئ المفضل (للاستماع والتحميل أوفلاين):",
                     fontWeight = FontWeight.Bold,
                     color = GoldAccent,
                     fontSize = 13.sp
@@ -2544,7 +3146,7 @@ private fun collapseRepeatedSpaces(rawText: String): String {
 
 /**
  * Builds the exact invariant plain-text character sequence for a group of verses:
- * collapsed single spaces, continuous inline Arabic text, and inline ayah number rosette ` ﴿...﴾ `.
+ * collapsed single spaces, continuous inline Arabic text, and inline ayah number rosette ` ﴿123﴾ ` using Western digits.
  */
 private fun buildCanonicalGroupPlainText(groupVerses: List<OfflineVerse>): String {
     return buildString {
@@ -2552,7 +3154,35 @@ private fun buildCanonicalGroupPlainText(groupVerses: List<OfflineVerse>): Strin
             if (idx > 0) append(" ")
             val normalizedAyah = collapseRepeatedSpaces(v.textAr)
             append(normalizedAyah)
-            append(" ﴿${toArabicIndicDigits(v.ayahNumber)}﴾")
+            append(" ﴿${v.ayahNumber}﴾")
+        }
+    }
+}
+
+/**
+ * Builds the measurement AnnotatedString with the exact 15% larger verse number span
+ * so TextMeasurer computes the exact line wraps, line count, and pixel height.
+ */
+private fun buildMeasurementAnnotatedText(
+    groupVerses: List<OfflineVerse>,
+    candidateFontSp: Float
+): AnnotatedString {
+    val numberFontSp = (candidateFontSp * 1.15f).sp
+    return buildAnnotatedString {
+        groupVerses.forEachIndexed { idx, v ->
+            if (idx > 0) append(" ")
+            append(collapseRepeatedSpaces(v.textAr))
+            append(" ﴿")
+            withStyle(
+                SpanStyle(
+                    fontSize = numberFontSp,
+                    fontWeight = FontWeight.Normal,
+                    baselineShift = BaselineShift(0.03f)
+                )
+            ) {
+                append(v.ayahNumber.toString())
+            }
+            append("﴾")
         }
     }
 }
@@ -2647,6 +3277,10 @@ private fun MushafPageContent(
     verses: List<OfflineVerse>,
     isAyahByAyahMode: Boolean,
     fontScaleSp: Float,
+    fontSliderOffsetSp: Float = 0f,
+    showFontSizeSlider: Boolean = false,
+    onToggleFontSizeSlider: () -> Unit = {},
+    onFontSliderOffsetChange: (Float) -> Unit = {},
     fontZoomStep: Int = 0,
     pageCardColor: Color,
     textColor: Color,
@@ -2654,6 +3288,7 @@ private fun MushafPageContent(
     isNightMode: Boolean,
     isFullScreen: Boolean = false,
     onExitFullScreen: () -> Unit = {},
+    onToggleFullScreen: () -> Unit = onExitFullScreen,
     onOpenSearch: () -> Unit = {},
     onPreviousPage: () -> Unit = {},
     onNextPage: () -> Unit = {},
@@ -2680,11 +3315,14 @@ private fun MushafPageContent(
     val hasSajdahOnPage = remember(verses) {
         verses.any { it.isSajda || SAJDAH_VERSE_KEYS.contains("${it.surahNumber}:${it.ayahNumber}") }
     }
-    val arabicPageNumber = remember(pageNumber) { toArabicIndicDigits(pageNumber) }
+    // Use Western digits for page numbers and verse markers
+    val westernPageNumber = remember(pageNumber) { pageNumber.toString() }
 
     val divineNameColor = if (isNightMode) Color(0xFFFF5A6E) else Color(0xFFC41E3A)
     val waqfMarkColor = if (isNightMode) Color(0xFF4FD1C5) else Color(0xFF0F6B58)
     val currentRubAccentColor = rubFractionAccentColor(currentRubInHizb, isNightMode)
+    // Darker verse number color (#6B4E00) in light mode, warm gold in dark mode
+    val verseNumberInnerColor = if (isNightMode) Color(0xFFFFE082) else Color(0xFF6B4E00)
 
     Box(
         modifier = Modifier
@@ -2703,153 +3341,287 @@ private fun MushafPageContent(
             .background(pageCardColor),
         contentAlignment = Alignment.TopCenter
     ) {
-        // Fixed reading column: max-width 46rem (736.dp), centered with margin-inline auto and 16px (16.dp) side padding
+        // Fixed reading column with equal 12px (12.dp) left and right margin
         Column(
             modifier = Modifier
                 .widthIn(max = 736.dp)
                 .fillMaxSize()
-                .padding(horizontal = 16.dp, vertical = 5.dp),
+                .padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // 1. Ornamental Bright Mushaf Top Header Bar
-            // Right: Surah Name | Center: Juz, Hizb & Current Rub' Badge | Left: Sajdah + Search (Fullscreen) + Page/Exit
+            // 1. Simplified Single-Row Header:
+            // Right (Start in RTL): Surah name, Juz/Hizb info, and non-wrapping Quarter-Hizb pill
+            // Left (End in RTL): Icon-only 44dp buttons (Font Size aA, Search, Fullscreen toggle — zero visible text)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(0.9.dp, GoldBorder, RoundedCornerShape(9.dp))
+                    .border(0.9.dp, GoldBorder, RoundedCornerShape(10.dp))
                     .background(
-                        if (isNightMode) Color(0xFF162A3F).copy(alpha = 0.82f)
+                        if (isNightMode) Color(0xFF162A3F).copy(alpha = 0.85f)
                         else Color(0xFFFAFBFD),
-                        RoundedCornerShape(9.dp)
+                        RoundedCornerShape(10.dp)
                     )
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Right in RTL: Surah Name
-                Text(
-                    text = "سُورَةُ $surahName",
-                    fontFamily = AmiriFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.5.sp,
-                    color = if (isNightMode) GoldAccent else Color(0xFF0F5257),
-                    maxLines = 1
-                )
-
-                // Center: Canonical Juz, Hizb & Clear Rub' Indicator Pill
+                // Right in RTL: Surah Name + Juz/Hizb + Small Non-Wrapping Quarter-Hizb Pill
                 Row(
+                    modifier = Modifier.weight(1f, fill = false),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "الجزء ${toArabicIndicDigits(juzNumber)} • الحزب ${toArabicIndicDigits(hizbNumber)}",
+                        text = "سُورَةُ $surahName",
                         fontFamily = AmiriFontFamily,
                         fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = if (isNightMode) GoldAccent else Color(0xFF0F5257),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+
+                    Text(
+                        text = "الجزء $juzNumber • الحزب $hizbNumber",
+                        fontFamily = AmiriFontFamily,
+                        fontWeight = FontWeight.Normal,
                         fontSize = 11.5.sp,
                         color = if (isNightMode) Color(0xFFE6F1FF) else Color(0xFF1F2937),
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false
                     )
+
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = currentRubAccentColor.copy(alpha = if (isNightMode) 0.22f else 0.13f),
+                        color = currentRubAccentColor.copy(alpha = if (isNightMode) 0.22f else 0.12f),
                         border = BorderStroke(0.8.dp, currentRubAccentColor.copy(alpha = 0.7f))
                     ) {
                         Text(
                             text = rubFractionShortLabel(currentRubInHizb),
                             fontFamily = AmiriFontFamily,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
                             color = currentRubAccentColor,
                             maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                         )
                     }
-                }
 
-                // Left in RTL: Sajdah Badge (if on page) + Quick Search (FullScreen) + FullScreen Exit / Page Pill
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
                     if (hasSajdahOnPage) {
                         Surface(
                             shape = RoundedCornerShape(50),
                             color = divineNameColor.copy(alpha = 0.14f),
-                            border = BorderStroke(0.9.dp, divineNameColor)
+                            border = BorderStroke(0.8.dp, divineNameColor)
                         ) {
                             Text(
-                                text = "۩ سجدة",
+                                text = "۩",
                                 fontFamily = AmiriFontFamily,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
                                 color = divineNameColor,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                             )
                         }
                     }
+                }
 
-                    if (isFullScreen) {
-                        Surface(
-                            shape = CircleShape,
-                            color = if (isNightMode) RoyalNavyDark else Color(0xFFFFFFFF),
-                            border = BorderStroke(0.8.dp, GoldAccent),
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .clickable { onOpenSearch() }
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Search,
-                                    contentDescription = "بحث في المصحف",
-                                    tint = GoldAccent,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                        }
+                // Left in RTL: Icon-Only Buttons (44dp touch targets, aria-label / contentDescription only, no visible text)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    // Single Icon-Only Zoom / Font Size Button (aA, 44dp, no visible text)
+                    IconButton(
+                        onClick = onToggleFontSizeSlider,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("header_font_size_icon_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.FormatSize,
+                            contentDescription = "حجم الخط",
+                            tint = if (showFontSizeSlider || fontSliderOffsetSp != 0f) EmeraldGreen else GoldAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
 
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = RoyalNavyDark,
-                            border = BorderStroke(0.8.dp, GoldAccent),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable { onExitFullScreen() }
+                    // Search Icon-Only Button (44dp, no visible text)
+                    IconButton(
+                        onClick = onOpenSearch,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("header_search_icon_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "بحث في المصحف",
+                            tint = GoldAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    // Fullscreen / Exit Fullscreen Icon-Only Button (44dp, icon only)
+                    IconButton(
+                        onClick = {
+                            if (isFullScreen) onExitFullScreen() else onToggleFullScreen()
+                        },
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("header_fullscreen_icon_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isFullScreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                            contentDescription = if (isFullScreen) "خروج من ملء الشاشة" else "ملء الشاشة",
+                            tint = GoldAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
+            // 1A. Compact Local Font-Size Slider & Quick Enlarge Controls (opened when tapping the aA icon button, saved locally)
+            AnimatedVisibility(
+                visible = showFontSizeSlider,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isNightMode) Color(0xFF162A3F) else Color(0xFFF8F9FA),
+                    border = BorderStroke(1.dp, GoldAccent),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 3.dp)
+                        .testTag("mushaf_font_size_slider_panel")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            OutlinedIconButton(
+                                onClick = {
+                                    onFontSliderOffsetChange((fontSliderOffsetSp - 1.5f).coerceIn(-6f, 14f))
+                                },
+                                border = BorderStroke(1.dp, GoldAccent),
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("mushaf_font_decrease_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.FullscreenExit,
-                                    contentDescription = "تصغير الشاشة",
+                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    contentDescription = "تصغير حجم الخط",
                                     tint = GoldAccent,
-                                    modifier = Modifier.size(13.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
-                                Spacer(modifier = Modifier.width(2.dp))
+                            }
+
+                            Slider(
+                                value = fontSliderOffsetSp,
+                                onValueChange = onFontSliderOffsetChange,
+                                valueRange = -6f..14f,
+                                steps = 39,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = EmeraldGreen,
+                                    activeTrackColor = EmeraldGreen,
+                                    inactiveTrackColor = GoldBorder
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(32.dp)
+                                    .testTag("mushaf_font_size_slider")
+                            )
+
+                            Button(
+                                onClick = {
+                                    onFontSliderOffsetChange((fontSliderOffsetSp + 1.5f).coerceIn(-6f, 14f))
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = EmeraldGreen,
+                                    contentColor = Color.White
+                                ),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .height(36.dp)
+                                    .testTag("mushaf_font_increase_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "تكبير حجم الخط",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
                                 Text(
-                                    text = "تصغير",
-                                    color = GoldAccent,
-                                    fontSize = 10.sp,
+                                    text = "تكبير",
+                                    fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
+
+                            IconButton(
+                                onClick = { onFontSliderOffsetChange(0f) },
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("mushaf_font_reset_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "إعادة ضبط حجم الخط",
+                                    tint = if (fontSliderOffsetSp == 0f) GoldAccent.copy(alpha = 0.4f) else EmeraldGreen,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
-                    } else {
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = if (isNightMode) RoyalNavyDark else Color(0xFFFFFFFF),
-                            border = BorderStroke(0.9.dp, GoldAccent)
+
+                        // Quick Preset Chips for instant 1-tap font enlargement
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "ص $arabicPageNumber",
-                                fontFamily = AmiriFontFamily,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 11.5.sp,
-                                color = if (isNightMode) GoldAccent else Color(0xFF111111),
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp)
+                            val presets = listOf(
+                                0f to "تلقائي (15 سطراً)",
+                                2.5f to "كبير (+2.5)",
+                                5.5f to "كبير جداً (+5.5)",
+                                9.0f to "ضخم (+9)"
                             )
+                            presets.forEach { (presetOffset, label) ->
+                                val isPresetActive = kotlin.math.abs(fontSliderOffsetSp - presetOffset) < 0.4f
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (isPresetActive) EmeraldGreen else Color.Transparent,
+                                    border = BorderStroke(
+                                        0.9.dp,
+                                        if (isPresetActive) EmeraldGreen else GoldBorder
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onFontSliderOffsetChange(presetOffset) }
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isPresetActive) Color.White else GoldAccent,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -2857,20 +3629,21 @@ private fun MushafPageContent(
 
             // 1B. Enlarged Ornamental Rub' Al-Hizb / Half-Hizb Milestone Banner (whenever a Hizb / Rub' / Half-Hizb begins on this page)
             if (rubStartVersesOnPage.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(3.dp))
+                Spacer(modifier = Modifier.height(2.dp))
                 RubAlHizbMilestoneBanner(
                     rubStartVerses = rubStartVersesOnPage,
                     isNightMode = isNightMode
                 )
             }
 
-            Spacer(modifier = Modifier.height(3.dp))
+            Spacer(modifier = Modifier.height(2.dp))
 
             // 2. Main Verses Viewport:
-            // - Height equal to visible screen minus header and bottom bar (weight(1f))
-            // - overflow: hidden (clipToBounds()), never scrolls and has no scrollbar
-            // - ResizeObserver equivalent via onSizeChanged so it re-fits when toolbars show/hide or window resizes
-            // - Dynamic 0.5-step font-size fitting in [12, 34] with line-height = 2.05 * font-size and 2.dp vertical padding
+            // - Regular weight (FontWeight.Normal / 400), never bold, #1A1A1A text color in light mode
+            // - Line-height = 2.02 * font-size (>= 2.0) so diacritics and Waqf marks are never clipped
+            // - Justified lines (TextAlign.Justify) so full lines stretch cleanly while the last line is unstretched
+            // - Fits 15 lines per page with no clipping or scrolling when fontSliderOffsetSp == 0f,
+            //   and enlarges freely with smooth vertical scroll when user increases font size (fontSliderOffsetSp > 0f).
             if (!isAyahByAyahMode) {
                 val surahGroups = remember(verses) {
                     val groups = mutableListOf<Pair<OfflineVerse, List<OfflineVerse>>>()
@@ -2904,15 +3677,23 @@ private fun MushafPageContent(
                 var wrapperWidthPx by remember { mutableIntStateOf(0) }
                 var wrapperHeightPx by remember { mutableIntStateOf(0) }
                 var measuredSurahBannerHeightPx by remember { mutableIntStateOf(0) }
-                var postLayoutOverflowStepDownSp by remember(pageNumber, verses, wrapperWidthPx, wrapperHeightPx) {
+                var postLayoutOverflowStepDownSp by remember(
+                    pageNumber,
+                    verses,
+                    wrapperWidthPx,
+                    wrapperHeightPx,
+                    fontSliderOffsetSp
+                ) {
                     mutableFloatStateOf(0f)
                 }
+
+                val lineHeightMultiplier = 2.02f // >= 2.0 of font size so diacritics never clip
 
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .clipToBounds() // overflow: hidden — the page itself never scrolls
+                        .clipToBounds()
                         .onSizeChanged { size ->
                             if (size.width != wrapperWidthPx || size.height != wrapperHeightPx) {
                                 wrapperWidthPx = size.width
@@ -2924,34 +3705,36 @@ private fun MushafPageContent(
                     val availableWidthPx = if (wrapperWidthPx > 0) wrapperWidthPx else constraints.maxWidth
                     val availableHeightPx = if (wrapperHeightPx > 0) wrapperHeightPx else constraints.maxHeight
                     val blockVerticalPadPx = with(density) { 4.dp.toPx().toInt() } // 2.dp top + 2.dp bottom
-                    val defaultSurahBannerPx = with(density) { 46.dp.toPx().toInt() }
+                    val defaultSurahBannerPx = with(density) { 44.dp.toPx().toInt() }
                     val effectiveSurahBannerPx = if (measuredSurahBannerHeightPx > 0) {
                         measuredSurahBannerHeightPx + blockVerticalPadPx
                     } else {
                         defaultSurahBannerPx
                     }
 
-                    // Measure total page content height at a candidate font size (with line-height = 2.05)
-                    fun measureTotalPageHeightPx(candidateFontSp: Float): Int {
-                        if (availableWidthPx <= 0) return 0
+                    // Measure total page content height AND total line count at a candidate font size
+                    fun measurePageMetrics(candidateFontSp: Float): Pair<Int, Int> {
+                        if (availableWidthPx <= 0) return 0 to 0
                         val candidateStyle = TextStyle(
                             fontFamily = AmiriQuranFontFamily,
                             fontWeight = FontWeight.Normal,
                             fontSize = candidateFontSp.sp,
-                            lineHeight = (candidateFontSp * 2.05f).sp,
+                            lineHeight = (candidateFontSp * lineHeightMultiplier).sp,
                             fontFeatureSettings = QURAN_OPENTYPE_FONT_FEATURES,
                             platformStyle = PlatformTextStyle(includeFontPadding = true),
                             lineHeightStyle = LineHeightStyle(
                                 alignment = LineHeightStyle.Alignment.Center,
                                 trim = LineHeightStyle.Trim.None
                             ),
-                            textAlign = TextAlign.Center,
+                            textAlign = TextAlign.Justify,
                             textDirection = TextDirection.Rtl
                         )
                         var totalHeight = blockVerticalPadPx
-                        for ((firstV, plainText, _) in groupPlainTexts) {
+                        var totalLines = 0
+                        for ((firstV, _, groupVerses) in groupPlainTexts) {
                             if (firstV.ayahNumber == 1) {
                                 totalHeight += effectiveSurahBannerPx
+                                totalLines += 1
                                 if (firstV.surahNumber != 1 && firstV.surahNumber != 9) {
                                     val basmalahLayout = textMeasurer.measure(
                                         text = AnnotatedString("بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ"),
@@ -2959,20 +3742,23 @@ private fun MushafPageContent(
                                         constraints = Constraints(maxWidth = availableWidthPx)
                                     )
                                     totalHeight += basmalahLayout.size.height + blockVerticalPadPx
+                                    totalLines += basmalahLayout.lineCount
                                 }
                             }
+                            val measuredAnnotated = buildMeasurementAnnotatedText(groupVerses, candidateFontSp)
                             val groupLayout = textMeasurer.measure(
-                                text = AnnotatedString(plainText),
+                                text = measuredAnnotated,
                                 style = candidateStyle,
                                 constraints = Constraints(maxWidth = availableWidthPx)
                             )
                             totalHeight += groupLayout.size.height + blockVerticalPadPx
+                            totalLines += groupLayout.lineCount
                         }
-                        return totalHeight
+                        return totalHeight to totalLines
                     }
 
-                    // Auto-fit font-size in 0.5 steps between 12 and 34 whenever pageNumber, verses, or wrapper dimensions change
-                    val fittedFontSp = remember(
+                    // Compute base 15-line auto-fitted font size from screen width and available height
+                    val autoFittedBaseSp = remember(
                         pageNumber,
                         groupPlainTexts,
                         availableWidthPx,
@@ -2980,42 +3766,68 @@ private fun MushafPageContent(
                         effectiveSurahBannerPx
                     ) {
                         if (availableWidthPx <= 0 || availableHeightPx <= 0) {
-                            (maxWidth.value * 0.052f).coerceIn(22f, 34f)
+                            (maxWidth.value * 0.052f).coerceIn(18f, 32f)
                         } else {
                             val minFontSp = 12.0f
                             val maxFontSp = 34.0f
                             val stepSp = 0.5f
-                            // Start from clamp(22px, 5.2vw, 34px) quantized to 0.5 steps
-                            var candidateSp = (((maxWidth.value * 0.052f).coerceIn(22f, 34f) * 2f).toInt() / 2f)
-                                .coerceIn(minFontSp, maxFontSp)
-                            var measuredHeight = measureTotalPageHeightPx(candidateSp)
 
-                            if (measuredHeight > availableHeightPx) {
-                                // Taller than wrapper: decrease font-size in 0.5 steps until it fits (min 12)
-                                while (measuredHeight > availableHeightPx && candidateSp > minFontSp) {
-                                    candidateSp = (candidateSp - stepSp).coerceAtLeast(minFontSp)
-                                    measuredHeight = measureTotalPageHeightPx(candidateSp)
+                            val heightBased15LineSp = with(density) {
+                                ((availableHeightPx - blockVerticalPadPx * 2).coerceAtLeast(120) / (15f * lineHeightMultiplier))
+                                    .toSp().value
+                            }
+                            val widthBasedSp = maxWidth.value * 0.055f
+                            val clampedInitialSp = minOf(widthBasedSp, heightBased15LineSp).coerceIn(minFontSp, maxFontSp)
+
+                            var candidateSp = (((clampedInitialSp) * 2f).toInt() / 2f).coerceIn(minFontSp, maxFontSp)
+                            var (measuredHeight, measuredLines) = measurePageMetrics(candidateSp)
+
+                            // 1) If taller than wrapper or more than 15 lines, step down in 0.5 steps until it fits
+                            while ((measuredHeight > availableHeightPx || measuredLines > 15) && candidateSp > minFontSp) {
+                                val nextSp = (candidateSp - stepSp).coerceAtLeast(minFontSp)
+                                val (nextH, nextL) = measurePageMetrics(nextSp)
+                                if (measuredHeight <= availableHeightPx && nextSp < 15.0f) {
+                                    break
                                 }
-                            } else if (measuredHeight < availableHeightPx) {
-                                // Shorter than wrapper: increase font-size in 0.5 steps up to 34 while it still fits
-                                while (candidateSp < maxFontSp) {
-                                    val nextSp = (candidateSp + stepSp).coerceAtMost(maxFontSp)
-                                    val nextHeight = measureTotalPageHeightPx(nextSp)
-                                    if (nextHeight <= availableHeightPx) {
-                                        candidateSp = nextSp
-                                        measuredHeight = nextHeight
-                                    } else {
-                                        break
-                                    }
+                                candidateSp = nextSp
+                                measuredHeight = nextH
+                                measuredLines = nextL
+                            }
+
+                            // 2) If shorter than wrapper and <= 15 lines, increase in 0.5 steps up to maxFontSp so page fills height cleanly
+                            while (candidateSp < maxFontSp) {
+                                val nextSp = (candidateSp + stepSp).coerceAtMost(maxFontSp)
+                                val (nextHeight, nextLines) = measurePageMetrics(nextSp)
+                                if (nextHeight <= availableHeightPx && nextLines <= 15) {
+                                    candidateSp = nextSp
+                                    measuredHeight = nextHeight
+                                    measuredLines = nextLines
+                                } else {
+                                    break
                                 }
                             }
+
                             candidateSp
                         }
                     }
 
-                    val displayFontSp = (fittedFontSp - postLayoutOverflowStepDownSp).coerceIn(12.0f, 34.0f)
-                    // Keep line-height at 2.05 of the font-size
-                    val effectiveLineHeightSp = displayFontSp * 2.05f
+                    // Apply user's font enlargement / reduction directly so enlarging the font always works!
+                    val isUserEnlarged = fontSliderOffsetSp > 0f
+                    val fittedFontSp = remember(autoFittedBaseSp, fontSliderOffsetSp) {
+                        if (fontSliderOffsetSp == 0f) {
+                            autoFittedBaseSp
+                        } else {
+                            (((autoFittedBaseSp + fontSliderOffsetSp) * 2f).toInt() / 2f)
+                                .coerceIn(12.0f, 44.0f)
+                        }
+                    }
+
+                    val displayFontSp = if (isUserEnlarged) {
+                        fittedFontSp.coerceIn(12.0f, 44.0f)
+                    } else {
+                        (fittedFontSp - postLayoutOverflowStepDownSp).coerceIn(12.0f, 34.0f)
+                    }
+                    val effectiveLineHeightSp = displayFontSp * lineHeightMultiplier
 
                     val renderedGroupHeights = remember(pageNumber, groupPlainTexts.size) {
                         mutableStateMapOf<Int, Int>()
@@ -3023,15 +3835,22 @@ private fun MushafPageContent(
                     val renderedBasmalahHeights = remember(pageNumber, groupPlainTexts.size) {
                         mutableStateMapOf<Int, Int>()
                     }
+                    val enlargedPageScrollState = rememberScrollState()
 
                     Column(
                         modifier = Modifier
                             .widthIn(max = 736.dp)
                             .fillMaxSize()
-                            .clipToBounds() // Never allow vertical scroll or scrollbar
+                            .then(
+                                if (isUserEnlarged) {
+                                    Modifier.verticalScroll(enlargedPageScrollState)
+                                } else {
+                                    Modifier.clipToBounds()
+                                }
+                            )
                             .padding(vertical = 2.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
+                        verticalArrangement = if (isUserEnlarged) Arrangement.Top else Arrangement.Center
                     ) {
                         surahGroups.forEachIndexed { groupIdx, (firstV, groupVerses) ->
                             // Show Ornamental Surah Header if Ayah 1 is on this page
@@ -3090,6 +3909,7 @@ private fun MushafPageContent(
                                 textColor,
                                 divineNameColor,
                                 waqfMarkColor,
+                                verseNumberInnerColor,
                                 isNightMode,
                                 displayFontSp,
                                 bookmarkedSurah,
@@ -3119,11 +3939,12 @@ private fun MushafPageContent(
                                         val isFocusedReading = (focusedReadingVerseKey == tagKey)
                                         val isSelected = (selectedVerse?.surahNumber == v.surahNumber && selectedVerse.ayahNumber == v.ayahNumber)
 
+                                        // Softer verse highlight color so #1A1A1A text remains crisp and readable
                                         val bgHighlight = when {
-                                            isFocusedReading -> if (isNightMode) Color(0xFF334155) else Color(0xFFCFD6DF)
-                                            isSelected -> GoldAccent.copy(alpha = 0.35f)
-                                            isBookmarked -> EmeraldGreen.copy(alpha = 0.22f)
-                                            isMemorized -> GoldAccent.copy(alpha = 0.16f)
+                                            isFocusedReading -> if (isNightMode) Color(0xFF1E3A5F).copy(alpha = 0.45f) else Color(0xFFF3E5AB).copy(alpha = 0.42f)
+                                            isSelected -> GoldAccent.copy(alpha = 0.22f)
+                                            isBookmarked -> if (isNightMode) EmeraldGreen.copy(alpha = 0.20f) else Color(0xFFD8F3DC).copy(alpha = 0.50f)
+                                            isMemorized -> GoldAccent.copy(alpha = 0.14f)
                                             else -> Color.Transparent
                                         }
 
@@ -3141,18 +3962,18 @@ private fun MushafPageContent(
                                             activeWordHighlightColor = activeWordHighlightColor
                                         )
 
-                                        val ayahMarkerColor = when {
+                                        val ayahOrnamentColor = when {
                                             isBookmarked -> EmeraldGreen
                                             isMemorized -> GoldAccent
                                             isNightMode -> GoldAccent
-                                            else -> Color(0xFF9A6F0B)
+                                            else -> Color(0xFFB07D12)
                                         }
 
-                                        // Keep the ayah number rosette inline at the end of each ayah
-                                        // with a standard single space (~0.15em inline margin) on each side.
+                                        // Keep the gold ornamental circle inline at the end of each ayah,
+                                        // with the number inside ~15% larger, darker color (#6B4E00), vertically centered, using Western digits.
                                         withStyle(
                                             style = SpanStyle(
-                                                color = ayahMarkerColor,
+                                                color = ayahOrnamentColor,
                                                 background = bgHighlight
                                             )
                                         ) {
@@ -3164,11 +3985,30 @@ private fun MushafPageContent(
                                         }
                                         withStyle(
                                             style = SpanStyle(
-                                                color = ayahMarkerColor,
+                                                color = ayahOrnamentColor,
                                                 background = bgHighlight
                                             )
                                         ) {
-                                            append("﴿${toArabicIndicDigits(v.ayahNumber)}﴾")
+                                            append("﴿")
+                                        }
+                                        withStyle(
+                                            style = SpanStyle(
+                                                color = if (isBookmarked) EmeraldGreen else verseNumberInnerColor,
+                                                fontSize = (displayFontSp * 1.15f).sp,
+                                                fontWeight = FontWeight.Normal,
+                                                baselineShift = BaselineShift(0.03f),
+                                                background = bgHighlight
+                                            )
+                                        ) {
+                                            append(v.ayahNumber.toString())
+                                        }
+                                        withStyle(
+                                            style = SpanStyle(
+                                                color = ayahOrnamentColor,
+                                                background = bgHighlight
+                                            )
+                                        ) {
+                                            append("﴾")
                                         }
                                         if (isBookmarked) {
                                             pop()
@@ -3189,25 +4029,26 @@ private fun MushafPageContent(
                                 onTextLayout = { result ->
                                     textLayoutResult = result
                                     renderedGroupHeights[groupIdx] = result.size.height + blockVerticalPadPx
-                                    // Post-render verification: if actual rendered content exceeds wrapper height,
-                                    // step down by 0.5px/sp (down to 12) so it never clips or overflows.
-                                    var actualTotal = blockVerticalPadPx
-                                    for (i in surahGroups.indices) {
-                                        val gFirst = surahGroups[i].first
-                                        if (gFirst.ayahNumber == 1) {
-                                            actualTotal += effectiveSurahBannerPx
-                                            if (gFirst.surahNumber != 1 && gFirst.surahNumber != 9) {
-                                                actualTotal += (renderedBasmalahHeights[i] ?: 0)
+                                    // Only step down automatically in Auto-Fit mode (when user has NOT enlarged the font)
+                                    if (!isUserEnlarged) {
+                                        var actualTotal = blockVerticalPadPx
+                                        for (i in surahGroups.indices) {
+                                            val gFirst = surahGroups[i].first
+                                            if (gFirst.ayahNumber == 1) {
+                                                actualTotal += effectiveSurahBannerPx
+                                                if (gFirst.surahNumber != 1 && gFirst.surahNumber != 9) {
+                                                    actualTotal += (renderedBasmalahHeights[i] ?: 0)
+                                                }
                                             }
+                                            actualTotal += (renderedGroupHeights[i] ?: 0)
                                         }
-                                        actualTotal += (renderedGroupHeights[i] ?: 0)
-                                    }
-                                    if ((result.didOverflowHeight || actualTotal > availableHeightPx) &&
-                                        availableHeightPx > 0 &&
-                                        displayFontSp > 12.0f
-                                    ) {
-                                        postLayoutOverflowStepDownSp = (postLayoutOverflowStepDownSp + 0.5f)
-                                            .coerceAtMost(fittedFontSp - 12.0f)
+                                        if ((result.didOverflowHeight || actualTotal > availableHeightPx) &&
+                                            availableHeightPx > 0 &&
+                                            displayFontSp > 12.0f
+                                        ) {
+                                            postLayoutOverflowStepDownSp = (postLayoutOverflowStepDownSp + 0.5f)
+                                                .coerceAtMost(fittedFontSp - 12.0f)
+                                        }
                                     }
                                 },
                                 style = TextStyle(
@@ -3221,7 +4062,7 @@ private fun MushafPageContent(
                                         alignment = LineHeightStyle.Alignment.Center,
                                         trim = LineHeightStyle.Trim.None
                                     ),
-                                    textAlign = TextAlign.Center,
+                                    textAlign = TextAlign.Justify,
                                     textDirection = TextDirection.Rtl
                                 ),
                                 modifier = Modifier
@@ -3362,7 +4203,7 @@ private fun MushafPageContent(
                                 .border(
                                     width = 1.2.dp,
                                     color = when {
-                                        isFocusedReading -> if (isNightMode) Color(0xFF94A3B8) else Color(0xFF64748B)
+                                        isFocusedReading -> if (isNightMode) Color(0xFF94A3B8) else Color(0xFFD4AF37)
                                         isBookmarked -> EmeraldGreen
                                         isMemorized -> GoldAccent
                                         else -> GoldBorder
@@ -3371,7 +4212,7 @@ private fun MushafPageContent(
                                 ),
                             colors = CardDefaults.cardColors(
                                 containerColor = when {
-                                    isFocusedReading -> if (isNightMode) Color(0xFF334155) else Color(0xFFE5EAF0)
+                                    isFocusedReading -> if (isNightMode) Color(0xFF1E3A5F).copy(alpha = 0.55f) else Color(0xFFFDF8E7)
                                     isNightMode -> Color(0xFF162A3F).copy(alpha = 0.55f)
                                     else -> Color(0xFFFFFFFF)
                                 }
@@ -3384,7 +4225,7 @@ private fun MushafPageContent(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "سورة ${v.surahNameAr} • الآية ${toArabicIndicDigits(v.ayahNumber)}",
+                                        text = "سورة ${v.surahNameAr} • الآية ${v.ayahNumber}",
                                         color = if (isNightMode) GoldAccent else Color(0xFF0F5257),
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 13.sp
@@ -3414,7 +4255,9 @@ private fun MushafPageContent(
                                                         color = rubAccent,
                                                         fontFamily = AmiriFontFamily,
                                                         fontSize = 11.sp,
-                                                        fontWeight = FontWeight.ExtraBold
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        maxLines = 1,
+                                                        softWrap = false
                                                     )
                                                 }
                                             }
@@ -3459,12 +4302,13 @@ private fun MushafPageContent(
                                 }
                                 Spacer(modifier = Modifier.height(6.dp))
 
-                                val clampedCardFontSp = fontScaleSp.coerceIn(22f, 34f)
+                                val clampedCardFontSp = fontScaleSp.coerceIn(20f, 34f)
                                 val coloredAyahText = remember(
                                     v.textAr,
                                     isNightMode,
                                     clampedCardFontSp,
                                     isBookmarked,
+                                    verseNumberInnerColor,
                                     activeWordKey,
                                     activeWordHighlightColor
                                 ) {
@@ -3480,7 +4324,7 @@ private fun MushafPageContent(
                                             activeWordKey = activeWordKey,
                                             activeWordHighlightColor = activeWordHighlightColor
                                         )
-                                        val markerColor = if (isBookmarked) EmeraldGreen else if (isNightMode) GoldAccent else Color(0xFF9A6F0B)
+                                        val markerColor = if (isBookmarked) EmeraldGreen else if (isNightMode) GoldAccent else Color(0xFFB07D12)
                                         withStyle(SpanStyle(color = markerColor)) {
                                             append(" ")
                                         }
@@ -3488,7 +4332,20 @@ private fun MushafPageContent(
                                             pushStringAnnotation(tag = "BOOKMARKED_AYAH_MARKER", annotation = tagKey)
                                         }
                                         withStyle(SpanStyle(color = markerColor)) {
-                                            append("﴿${toArabicIndicDigits(v.ayahNumber)}﴾")
+                                            append("﴿")
+                                        }
+                                        withStyle(
+                                            SpanStyle(
+                                                color = if (isBookmarked) EmeraldGreen else verseNumberInnerColor,
+                                                fontSize = (clampedCardFontSp * 1.15f).sp,
+                                                fontWeight = FontWeight.Normal,
+                                                baselineShift = BaselineShift(0.03f)
+                                            )
+                                        ) {
+                                            append(v.ayahNumber.toString())
+                                        }
+                                        withStyle(SpanStyle(color = markerColor)) {
+                                            append("﴾")
                                         }
                                         if (isBookmarked) {
                                             pop()
@@ -3509,14 +4366,14 @@ private fun MushafPageContent(
                                         fontFamily = AmiriQuranFontFamily,
                                         fontWeight = FontWeight.Normal,
                                         fontSize = clampedCardFontSp.sp,
-                                        lineHeight = (clampedCardFontSp * 2.05f).sp,
+                                        lineHeight = (clampedCardFontSp * 2.02f).sp,
                                         fontFeatureSettings = QURAN_OPENTYPE_FONT_FEATURES,
                                         platformStyle = PlatformTextStyle(includeFontPadding = true),
                                         lineHeightStyle = LineHeightStyle(
                                             alignment = LineHeightStyle.Alignment.Center,
                                             trim = LineHeightStyle.Trim.None
                                         ),
-                                        textAlign = TextAlign.Center,
+                                        textAlign = TextAlign.Justify,
                                         textDirection = TextDirection.Rtl
                                     ),
                                     modifier = Modifier
@@ -3659,7 +4516,7 @@ private fun MushafPageContent(
 
             Spacer(modifier = Modifier.height(2.dp))
 
-            // 3. Pinned Ornamental Mushaf Bottom Page Number Medallion (﴿ ٣ ﴾) + Quick Page-Flip Arrows
+            // 3. Pinned Ornamental Mushaf Bottom Page Number Medallion (Western digits) + Quick Page-Flip Arrows (min 44dp touch targets)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3667,76 +4524,85 @@ private fun MushafPageContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Right in RTL: Previous Page Button
+                // Right in RTL: Previous Page Button (min 44dp touch target)
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = if (isNightMode) Color(0xFF162A3F) else Color(0xFFFAFBFD),
                     border = BorderStroke(0.8.dp, GoldBorder),
                     modifier = Modifier
+                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
                         .clip(RoundedCornerShape(50))
                         .clickable(enabled = pageNumber > 1) { onPreviousPage() }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.NavigateNext,
                             contentDescription = "الصفحة السابقة",
                             tint = if (pageNumber > 1) GoldAccent else GoldAccent.copy(alpha = 0.35f),
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                         Text(
                             text = "السابقة",
                             fontFamily = AmiriFontFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp,
-                            color = if (isNightMode) GoldAccent else Color(0xFF111111)
+                            fontSize = 12.sp,
+                            color = if (isNightMode) GoldAccent else Color(0xFF1A1A1A)
                         )
                     }
                 }
 
-                // Center: Ornamental Page Number Medallion ﴿ ٣ ﴾
+                // Center: Ornamental Page Number Medallion with Western digits ﴿ 160 ﴾
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = if (isNightMode) Color(0xFF162A3F) else Color(0xFFFAFBFD),
-                    border = BorderStroke(1.2.dp, GoldAccent)
+                    border = BorderStroke(1.2.dp, GoldAccent),
+                    modifier = Modifier.defaultMinSize(minHeight = 44.dp)
                 ) {
-                    Text(
-                        text = "━━ ۞ ﴿ $arabicPageNumber ﴾ ۞ ━━",
-                        fontFamily = AmiriFontFamily,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 13.sp,
-                        color = if (isNightMode) GoldAccent else Color(0xFF111111),
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "━━ ۞ ﴿ $westernPageNumber ﴾ ۞ ━━",
+                            fontFamily = AmiriFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp,
+                            color = if (isNightMode) GoldAccent else Color(0xFF1A1A1A)
+                        )
+                    }
                 }
 
-                // Left in RTL: Next Page Button
+                // Left in RTL: Next Page Button (min 44dp touch target)
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = if (isNightMode) Color(0xFF162A3F) else Color(0xFFFAFBFD),
                     border = BorderStroke(0.8.dp, GoldBorder),
                     modifier = Modifier
+                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
                         .clip(RoundedCornerShape(50))
                         .clickable(enabled = pageNumber < 604) { onNextPage() }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
                     ) {
                         Text(
                             text = "التالية",
                             fontFamily = AmiriFontFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp,
-                            color = if (isNightMode) GoldAccent else Color(0xFF111111)
+                            fontSize = 12.sp,
+                            color = if (isNightMode) GoldAccent else Color(0xFF1A1A1A)
                         )
                         Icon(
                             imageVector = Icons.Default.NavigateBefore,
                             contentDescription = "الصفحة التالية",
                             tint = if (pageNumber < 604) GoldAccent else GoldAccent.copy(alpha = 0.35f),
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }

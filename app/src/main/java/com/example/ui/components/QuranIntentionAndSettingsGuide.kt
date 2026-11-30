@@ -28,7 +28,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -45,6 +47,8 @@ import com.example.alarm.MihrabiAlarmManager
 import com.example.alarm.PrayerTimesAndAdhanManager
 import com.example.data.SpiritualMessageItem
 import com.example.data.local.AdhkarCustomizationManager
+import com.example.data.local.AppDiagnosticLogger
+import com.example.data.local.DiagnosticLogEntry
 import com.example.data.local.LocalKhatmaStorage
 import com.example.data.local.UnifiedDhikrItem
 import com.example.data.model.ReadingLog
@@ -56,6 +60,71 @@ import com.example.ui.theme.RoyalNavyDark
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private val BugReportVectorIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "BugReportIcon",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(20f, 8f)
+            horizontalLineToRelative(-2.81f)
+            curveToRelative(-0.45f, -0.78f, -1.07f, -1.45f, -1.82f, -1.96f)
+            lineTo(17f, 4.41f)
+            lineTo(15.59f, 3f)
+            lineToRelative(-2.17f, 2.17f)
+            curveTo(12.96f, 5.06f, 12.49f, 5f, 12f, 5f)
+            reflectiveCurveToRelative(-0.96f, 0.06f, -1.41f, 0.17f)
+            lineTo(8.41f, 3f)
+            lineTo(7f, 4.41f)
+            lineToRelative(1.62f, 1.63f)
+            curveTo(7.88f, 6.55f, 7.26f, 7.22f, 6.81f, 8f)
+            horizontalLineTo(4f)
+            verticalLineToRelative(2f)
+            horizontalLineToRelative(2.09f)
+            curveToRelative(-0.05f, 0.33f, -0.09f, 0.66f, -0.09f, 1f)
+            verticalLineToRelative(1f)
+            horizontalLineTo(4f)
+            verticalLineToRelative(2f)
+            horizontalLineToRelative(2f)
+            verticalLineToRelative(1f)
+            curveToRelative(0f, 0.34f, 0.04f, 0.67f, 0.09f, 1f)
+            horizontalLineTo(4f)
+            verticalLineToRelative(2f)
+            horizontalLineToRelative(2.81f)
+            curveToRelative(1.04f, 1.79f, 2.97f, 3f, 5.19f, 3f)
+            reflectiveCurveToRelative(4.15f, -1.21f, 5.19f, -3f)
+            horizontalLineTo(20f)
+            verticalLineToRelative(-2f)
+            horizontalLineToRelative(-2.09f)
+            curveToRelative(0.05f, -0.33f, 0.09f, -0.66f, 0.09f, -1f)
+            verticalLineToRelative(-1f)
+            horizontalLineToRelative(2f)
+            verticalLineToRelative(-2f)
+            horizontalLineToRelative(-2f)
+            verticalLineToRelative(-1f)
+            curveToRelative(0f, -0.34f, -0.04f, -0.67f, -0.09f, -1f)
+            horizontalLineTo(20f)
+            verticalLineTo(8f)
+            close()
+            moveTo(14f, 16f)
+            horizontalLineToRelative(-4f)
+            verticalLineToRelative(-2f)
+            horizontalLineToRelative(4f)
+            verticalLineToRelative(2f)
+            close()
+            moveTo(14f, 12f)
+            horizontalLineToRelative(-4f)
+            verticalLineToRelative(-2f)
+            horizontalLineToRelative(4f)
+            verticalLineToRelative(2f)
+            close()
+        }
+    }.build()
+}
 
 private const val QURAN_INTENTION_DUA_UNIQUE_KEY = "quran_intention_renewal_comprehensive_dua"
 
@@ -454,7 +523,12 @@ fun ComprehensiveSettingsAndGuideTab(
 
     var expandedSection by remember { mutableStateOf<String?>(null) }
     var showAdhanSettingsModal by remember { mutableStateOf(false) }
+    var showDiagnosticBugLogModal by remember { mutableStateOf(false) }
     var isPlayingAdhanPreview by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        AppDiagnosticLogger.init(context)
+    }
 
     var adhanSettings by remember(restoreVersion) {
         mutableStateOf(PrayerTimesAndAdhanManager.loadSettings(context))
@@ -1117,7 +1191,10 @@ fun ComprehensiveSettingsAndGuideTab(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .clickable { onOpenIntentionDuaDialog() }
+                .clickable {
+                    AppDiagnosticLogger.logClick("الإعدادات", "فتح دعاء تجديد نوايا قراءة القرآن")
+                    onOpenIntentionDuaDialog()
+                }
         ) {
             Row(
                 modifier = Modifier
@@ -1154,6 +1231,40 @@ fun ComprehensiveSettingsAndGuideTab(
                 )
             }
         }
+
+        // 9. Very Bottom of Settings Tab: Discreet Bug Icon-Only Button to open the Diagnostic Event & Click Logger
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp, bottom = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            IconButton(
+                onClick = {
+                    AppDiagnosticLogger.logClick("الإعدادات", "فتح سجل رصد النقرات والأعطال (Bug Log)")
+                    showDiagnosticBugLogModal = true
+                },
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFEBE1C9).copy(alpha = 0.65f))
+                    .border(1.dp, GoldBorder, CircleShape)
+                    .testTag("open_diagnostic_bug_log_button")
+            ) {
+                Icon(
+                    imageVector = BugReportVectorIcon,
+                    contentDescription = "سجل رصد النقرات والأعطال",
+                    tint = EmeraldGreen,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+    }
+
+    if (showDiagnosticBugLogModal) {
+        DiagnosticBugLogDialog(
+            onDismiss = { showDiagnosticBugLogModal = false }
+        )
     }
 
     if (showAdhanSettingsModal) {
@@ -1178,6 +1289,306 @@ fun ComprehensiveSettingsAndGuideTab(
                 Toast.makeText(context, "تم حفظ إعدادات الأذان والمواقيت بنجاح", Toast.LENGTH_SHORT).show()
             }
         )
+    }
+}
+
+@Composable
+private fun DiagnosticBugLogDialog(
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val allLogs by AppDiagnosticLogger.logs.collectAsState()
+    var selectedCategory by remember { mutableStateOf("ALL") }
+
+    val categories = listOf(
+        "ALL" to "الكل (${allLogs.size})",
+        "CLICK" to "نقرات",
+        "MUSHAF" to "المصحف",
+        "FONT" to "الخط",
+        "AUDIO" to "الصوت",
+        "DOWNLOAD" to "التحميل",
+        "ERROR" to "أخطاء"
+    )
+
+    val filteredLogs = remember(allLogs, selectedCategory) {
+        if (selectedCategory == "ALL") {
+            allLogs
+        } else {
+            allLogs.filter { it.category == selectedCategory }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth(0.95f)
+                .fillMaxHeight(0.86f)
+                .border(1.8.dp, GoldAccent, RoundedCornerShape(20.dp))
+                .testTag("diagnostic_bug_log_dialog"),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFFFDF8EC)),
+            elevation = CardDefaults.cardElevation(defaultElevation = 12.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(EmeraldGreen),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = BugReportVectorIcon,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "سجل رصد النقرات والأعطال (Diagnostics)",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 14.5.sp,
+                                color = EmeraldGreen
+                            )
+                            Text(
+                                text = "يرصد كل ضغطة، تنقل، تكبير خط، تحميل صوت، وأي عطل برمجي",
+                                fontSize = 10.5.sp,
+                                color = Color(0xFF1A110B).copy(alpha = 0.7f)
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "إغلاق",
+                            tint = GoldAccent
+                        )
+                    }
+                }
+
+                // Category Filter Chips
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    categories.forEach { (catKey, catLabel) ->
+                        val isSelected = selectedCategory == catKey
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isSelected) EmeraldGreen else Color(0xFFEBE1C9),
+                            border = BorderStroke(0.8.dp, if (isSelected) EmeraldGreen else GoldBorder),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { selectedCategory = catKey }
+                        ) {
+                            Text(
+                                text = catLabel,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isSelected) Color.White else Color(0xFF1A110B),
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                modifier = Modifier.padding(vertical = 5.dp, horizontal = 2.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Action Toolbar: Copy All, Share, Clear
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            val exported = AppDiagnosticLogger.exportLogsAsText()
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("Mihrabi Diagnostic Log", exported))
+                            Toast.makeText(context, "تم نسخ سجل التشخيص بالكامل (${allLogs.size} حدث)", Toast.LENGTH_SHORT).show()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = EmeraldGreen,
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .testTag("copy_diagnostic_logs_button")
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("نسخ السجل", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            val exported = AppDiagnosticLogger.exportLogsAsText()
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, exported)
+                            }
+                            context.startActivity(Intent.createChooser(sendIntent, "مشاركة سجل التشخيص"))
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, GoldAccent),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = GoldAccent),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("مشاركة", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            AppDiagnosticLogger.clearLogs(context)
+                            Toast.makeText(context, "تم مسح السجل", Toast.LENGTH_SHORT).show()
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(0.85f)
+                            .height(38.dp)
+                            .testTag("clear_diagnostic_logs_button")
+                    ) {
+                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("مسح", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                HorizontalDivider(color = GoldBorder.copy(alpha = 0.5f))
+
+                // Scrollable Log Entries
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (filteredLogs.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "لا توجد أحداث مسجلة في هذا التصنيف حالياً.",
+                                fontSize = 13.sp,
+                                color = Color(0xFF1A110B).copy(alpha = 0.6f),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    } else {
+                        filteredLogs.forEach { entry ->
+                            val isError = entry.category == "ERROR"
+                            val badgeColor = when (entry.category) {
+                                "ERROR" -> Color(0xFFB91C1C)
+                                "FONT" -> Color(0xFF0F766E)
+                                "DOWNLOAD" -> Color(0xFF1D4ED8)
+                                "AUDIO" -> EmeraldGreen
+                                "MUSHAF" -> Color(0xFF92400E)
+                                else -> GoldAccent
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isError) Color(0xFFFEE2E2) else Color(0xFFF7EED8),
+                                border = BorderStroke(
+                                    0.9.dp,
+                                    if (isError) Color(0xFFEF4444) else GoldBorder
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = badgeColor.copy(alpha = 0.15f),
+                                            border = BorderStroke(0.7.dp, badgeColor)
+                                        ) {
+                                            Text(
+                                                text = entry.category,
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = badgeColor,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                            )
+                                        }
+
+                                        Text(
+                                            text = entry.formattedTime,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color(0xFF1A110B).copy(alpha = 0.6f)
+                                        )
+                                    }
+
+                                    Text(
+                                        text = entry.title,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        color = if (isError) Color(0xFF991B1B) else Color(0xFF1A110B)
+                                    )
+
+                                    if (entry.details.isNotBlank()) {
+                                        Text(
+                                            text = entry.details,
+                                            fontSize = 11.sp,
+                                            color = Color(0xFF1A110B).copy(alpha = 0.78f),
+                                            lineHeight = 16.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1239,12 +1650,18 @@ private fun SettingsExpandableSectionCard(
                             )
                         )
                     )
-                    .clickable { onToggle() }
+                    .clickable {
+                        AppDiagnosticLogger.logClick("الإعدادات", title, if (isExpanded) "إغلاق القسم" else "فتح القسم")
+                        onToggle()
+                    }
                     .padding(horizontal = 14.dp, vertical = 14.dp)
             } else {
                 Modifier
                     .fillMaxWidth()
-                    .clickable { onToggle() }
+                    .clickable {
+                        AppDiagnosticLogger.logClick("الإعدادات", title, if (isExpanded) "إغلاق القسم" else "فتح القسم")
+                        onToggle()
+                    }
                     .padding(horizontal = 14.dp, vertical = 13.dp)
             }
 

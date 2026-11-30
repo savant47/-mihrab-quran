@@ -227,6 +227,10 @@ object QuranDataHelper {
         return calculatedPage.coerceIn(surah.startPage, (nextSurahPage - 1).coerceAtLeast(surah.startPage))
     }
 
+    fun getSurahByNumber(number: Int): SurahInfo? {
+        return surahs.find { it.number == number }
+    }
+
     fun pageToSurahAndAyahEstimate(page: Int): Pair<SurahInfo, Int> {
         val clampedPage = page.coerceIn(1, TOTAL_PAGES)
         val surah = surahs.lastOrNull { it.startPage <= clampedPage } ?: surahs.first()
