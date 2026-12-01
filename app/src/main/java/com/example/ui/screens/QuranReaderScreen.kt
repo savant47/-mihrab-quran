@@ -3167,16 +3167,32 @@ private fun buildMeasurementAnnotatedText(
     groupVerses: List<OfflineVerse>,
     candidateFontSp: Float
 ): AnnotatedString {
-    val numberFontSp = (candidateFontSp * 1.15f).sp
+    val numberFontSp = (candidateFontSp * 1.38f).sp
     return buildAnnotatedString {
         groupVerses.forEachIndexed { idx, v ->
             if (idx > 0) append(" ")
-            append(collapseRepeatedSpaces(v.textAr))
+            val normalizedText = collapseRepeatedSpaces(v.textAr)
+            val tokens = normalizedText.split(' ')
+            tokens.forEachIndexed { tIdx, token ->
+                if (tIdx > 0) append(" ")
+                val isPureWaqfToken = token.isEmpty() || token.all { isUthmaniWaqfChar(it) }
+                val isSignToken = isPureWaqfToken || token.any { isUthmaniWaqfChar(it) }
+                val spanFontSize = if (isSignToken) (candidateFontSp * 1.3f).sp else candidateFontSp.sp
+                val spanFontWeight = if (isSignToken) FontWeight.Bold else FontWeight.Normal
+                withStyle(
+                    SpanStyle(
+                        fontSize = spanFontSize,
+                        fontWeight = spanFontWeight
+                    )
+                ) {
+                    append(token)
+                }
+            }
             append(" ﴿")
             withStyle(
                 SpanStyle(
                     fontSize = numberFontSp,
-                    fontWeight = FontWeight.Normal,
+                    fontWeight = FontWeight.Bold,
                     baselineShift = BaselineShift(0.03f)
                 )
             ) {
@@ -3241,10 +3257,14 @@ private fun androidx.compose.ui.text.AnnotatedString.Builder.appendShamarlyColor
             val isWordPronouncing = currentWordKey.isNotEmpty() && currentWordKey == activeWordKey
             val effectiveWordBg = if (isWordPronouncing) activeWordHighlightColor else bgHighlight
 
+            val isSignToken = isPureWaqfToken || token.any { isUthmaniWaqfChar(it) }
+            val spanFontSize = if (isSignToken) (fontSizeSp * 1.3f).sp else fontSizeSp.sp
+            val spanFontWeight = if (isSignToken) FontWeight.Bold else FontWeight.Normal
+
             val tokenColor = when {
                 isWordPronouncing -> Color(0xFF064E3B)
                 isDivineName -> divineNameColor
-                isPureWaqfToken -> waqfColor
+                isSignToken -> waqfColor
                 else -> baseTextColor
             }
 
@@ -3259,6 +3279,8 @@ private fun androidx.compose.ui.text.AnnotatedString.Builder.appendShamarlyColor
             withStyle(
                 SpanStyle(
                     color = tokenColor,
+                    fontSize = spanFontSize,
+                    fontWeight = spanFontWeight,
                     background = effectiveWordBg
                 )
             ) {
@@ -3400,12 +3422,12 @@ private fun MushafPageContent(
                         Text(
                             text = rubFractionShortLabel(currentRubInHizb),
                             fontFamily = AmiriFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 13.sp,
                             color = currentRubAccentColor,
                             maxLines = 1,
                             softWrap = false,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                         )
                     }
 
@@ -3413,17 +3435,17 @@ private fun MushafPageContent(
                         Surface(
                             shape = RoundedCornerShape(50),
                             color = divineNameColor.copy(alpha = 0.14f),
-                            border = BorderStroke(0.8.dp, divineNameColor)
+                            border = BorderStroke(1.dp, divineNameColor)
                         ) {
                             Text(
-                                text = "۩",
+                                text = "۩ سجدة",
                                 fontFamily = AmiriFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 13.sp,
                                 color = divineNameColor,
                                 maxLines = 1,
                                 softWrap = false,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                             )
                         }
                     }
@@ -4668,13 +4690,13 @@ private fun RubAlHizbMilestoneBanner(
         ) {
             RubAlHizbStarIcon(
                 isNightMode = isNightMode,
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier.size(36.dp)
             )
             Text(
                 text = bannerText,
                 fontFamily = AmiriFontFamily,
                 fontWeight = FontWeight.ExtraBold,
-                fontSize = 14.5.sp,
+                fontSize = 16.5.sp,
                 color = accent,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
@@ -4685,7 +4707,7 @@ private fun RubAlHizbMilestoneBanner(
             )
             RubAlHizbStarIcon(
                 isNightMode = isNightMode,
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier.size(36.dp)
             )
         }
     }
@@ -4769,7 +4791,7 @@ private fun SurahOrnamentalBanner(
         ) {
             RubAlHizbStarIcon(
                 isNightMode = isNightMode,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(28.dp)
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -4778,20 +4800,20 @@ private fun SurahOrnamentalBanner(
                 Text(
                     text = "سُورَةُ $surahNameAr",
                     fontFamily = AmiriFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 18.5.sp,
                     color = if (isNightMode) GoldAccent else Color(0xFF0F5257)
                 )
                 Text(
                     text = "(${revelationPlaceAr})",
-                    fontSize = 11.sp,
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (isNightMode) Color.White.copy(alpha = 0.78f) else Color(0xFF4B5563)
                 )
             }
             RubAlHizbStarIcon(
                 isNightMode = isNightMode,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(28.dp)
             )
         }
     }
