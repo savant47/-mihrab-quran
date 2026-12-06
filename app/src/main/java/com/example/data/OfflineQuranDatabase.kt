@@ -21,6 +21,8 @@ data class OfflineVerse(
     val hizb: Int = 1,
     val rubInHizb: Int = 1,
     val startsNewRub: Boolean = false,
+    val startsNewJuz: Boolean = false,
+    val endsJuz: Boolean = false,
     val page: Int,
     val isSajda: Boolean,
     val normalizedTextAr: String,
@@ -180,7 +182,6 @@ object OfflineQuranDatabase {
                         )
                         surahVerses.add(verse)
                         loadedVerses.add(verse)
-                        pageMap.getOrPut(page) { ArrayList() }.add(verse)
                     }
 
                     loadedSurahs.add(
@@ -197,12 +198,33 @@ object OfflineQuranDatabase {
                     )
                 }
 
-                allSurahs = loadedSurahs
-                allVersesList = loadedVerses
-                versesByPage = pageMap
+                // Mark exact Juz start and Juz end boundaries across all 6,236 verses
+                val annotatedVerses = ArrayList<OfflineVerse>(loadedVerses.size)
+                val finalPageMap = HashMap<Int, MutableList<OfflineVerse>>(610)
+                for (idx in loadedVerses.indices) {
+                    val v = loadedVerses[idx]
+                    val isJuzStart = idx == 0 || loadedVerses[idx - 1].juz != v.juz
+                    val isJuzEnd = idx == loadedVerses.lastIndex || loadedVerses[idx + 1].juz != v.juz
+                    val updated = if (isJuzStart || isJuzEnd) {
+                        v.copy(startsNewJuz = isJuzStart, endsJuz = isJuzEnd)
+                    } else {
+                        v
+                    }
+                    annotatedVerses.add(updated)
+                    finalPageMap.getOrPut(updated.page) { ArrayList() }.add(updated)
+                }
+
+                val versesBySurah = annotatedVerses.groupBy { it.surahNumber }
+                val finalSurahs = loadedSurahs.map { s ->
+                    s.copy(verses = versesBySurah[s.number] ?: s.verses)
+                }
+
+                allSurahs = finalSurahs
+                allVersesList = annotatedVerses
+                versesByPage = finalPageMap
                 isLoaded = true
                 val elapsed = System.currentTimeMillis() - startTime
-                Log.i(TAG, "Loaded 114 surahs and ${loadedVerses.size} verses with Tafsir Al-Muyassar in ${elapsed}ms")
+                Log.i(TAG, "Loaded 114 surahs and ${annotatedVerses.size} verses with Tafsir Al-Muyassar in ${elapsed}ms")
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to load $ASSET_FILE from assets", e)

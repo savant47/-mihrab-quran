@@ -17,16 +17,18 @@ val AmiriFontFamily = FontFamily(
 )
 
 /**
- * Dedicated Amiri Quran font family (AmiriQuran-Regular.ttf from Google Fonts)
- * with tall Quranic vertical metrics (ascent = 1815, descent = -634) applied exclusively to ayah text.
+ * Authentic King Fahd Complex Madinah Mushaf font (KFGQPC HAFS Uthmanic Script)
+ * with connected Naskh letterforms, full Uthmani diacritics, Waqf signs, and ۝ ayah rosettes.
  */
-val AmiriQuranFontFamily = FontFamily(
-    Font(R.font.amiri_quran, FontWeight.Normal),
-    Font(R.font.amiri_quran, FontWeight.Medium),
-    Font(R.font.amiri_quran, FontWeight.SemiBold),
-    Font(R.font.amiri_quran, FontWeight.Bold),
-    Font(R.font.amiri_quran, FontWeight.ExtraBold)
+val MushafQuranFontFamily = FontFamily(
+    Font(R.font.kfgqpc_uthmanic_hafs, FontWeight.Normal),
+    Font(R.font.kfgqpc_uthmanic_hafs, FontWeight.Medium),
+    Font(R.font.kfgqpc_uthmanic_hafs, FontWeight.SemiBold),
+    Font(R.font.kfgqpc_uthmanic_hafs, FontWeight.Bold),
+    Font(R.font.kfgqpc_uthmanic_hafs, FontWeight.ExtraBold)
 )
+
+val AmiriQuranFontFamily = MushafQuranFontFamily
 
 val AppTypography = Typography(
     displayLarge = TextStyle(
