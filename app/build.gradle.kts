@@ -17,8 +17,11 @@ android {
     minSdk = 24
     targetSdk = 36
     val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
-    versionCode = if (runNumber != null && runNumber > 0) (100 + runNumber) else 2
-    versionName = if (runNumber != null && runNumber > 0) "1.0.$runNumber" else "1.0.2"
+    versionCode = if (runNumber != null && runNumber > 0) (1000 + runNumber) else 1000
+    versionName = if (runNumber != null && runNumber > 0) "1.0.$runNumber" else "1.0.24"
+
+    val githubRepo = System.getenv("GITHUB_REPOSITORY")?.takeIf { it.contains("/") } ?: "savant47/-mihrab-quran"
+    buildConfigField("String", "GITHUB_UPDATE_REPO", "\"$githubRepo\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -289,25 +289,39 @@ object QuranAudioPlayerManager {
         return dir
     }
 
-    fun getOfflineSurahFile(context: Context, reciterId: String, surahNumber: Int): File {
+    private fun getSurahFileName(surahNumber: Int): String {
         val surah3 = String.format(Locale.US, "%03d", surahNumber.coerceIn(1, 114))
-        return File(getReciterOfflineDir(context, reciterId), "surah_$surah3.mp3")
+        return "surah_$surah3.mp3"
+    }
+
+    private fun getAyahFileName(surahNumber: Int, ayahNumber: Int): String {
+        val surah3 = String.format(Locale.US, "%03d", surahNumber.coerceIn(1, 114))
+        val ayah3 = String.format(Locale.US, "%03d", ayahNumber.coerceAtLeast(1))
+        return "ayah_${surah3}_${ayah3}.mp3"
+    }
+
+    fun getOfflineSurahFile(context: Context, reciterId: String, surahNumber: Int): File {
+        return File(getReciterOfflineDir(context, reciterId), getSurahFileName(surahNumber))
     }
 
     fun getOfflineAyahFile(context: Context, reciterId: String, surahNumber: Int, ayahNumber: Int): File {
-        val surah3 = String.format(Locale.US, "%03d", surahNumber.coerceIn(1, 114))
-        val ayah3 = String.format(Locale.US, "%03d", ayahNumber.coerceAtLeast(1))
-        return File(getReciterOfflineDir(context, reciterId), "ayah_${surah3}_${ayah3}.mp3")
+        return File(getReciterOfflineDir(context, reciterId), getAyahFileName(surahNumber, ayahNumber))
+    }
+
+    private fun hasValidOfflineAudio(context: Context, reciterId: String, fileName: String): Boolean {
+        if (ExternalSafAudioStorage.hasValidExternalFile(context, reciterId, fileName)) {
+            return true
+        }
+        val f = File(getReciterOfflineDir(context, reciterId), fileName)
+        return f.exists() && f.length() > MIN_VALID_AUDIO_BYTES
     }
 
     fun isSurahDownloadedOffline(context: Context, reciterId: String, surahNumber: Int): Boolean {
-        val fullSurahFile = getOfflineSurahFile(context, reciterId, surahNumber)
-        if (fullSurahFile.exists() && fullSurahFile.length() > MIN_VALID_AUDIO_BYTES) return true
+        if (hasValidOfflineAudio(context, reciterId, getSurahFileName(surahNumber))) return true
         val verses = OfflineQuranDatabase.getVersesForSurah(context, surahNumber)
         if (verses.isEmpty()) return false
         return verses.all { v ->
-            val f = getOfflineAyahFile(context, reciterId, surahNumber, v.ayahNumber)
-            f.exists() && f.length() > MIN_VALID_AUDIO_BYTES
+            hasValidOfflineAudio(context, reciterId, getAyahFileName(surahNumber, v.ayahNumber))
         }
     }
 
@@ -315,8 +329,7 @@ object QuranAudioPlayerManager {
         val verses = OfflineQuranDatabase.getVersesForSurah(context, surahNumber)
         if (verses.isEmpty()) return false
         return verses.all { v ->
-            val f = getOfflineAyahFile(context, reciterId, surahNumber, v.ayahNumber)
-            f.exists() && f.length() > MIN_VALID_AUDIO_BYTES
+            hasValidOfflineAudio(context, reciterId, getAyahFileName(surahNumber, v.ayahNumber))
         }
     }
 
@@ -324,14 +337,12 @@ object QuranAudioPlayerManager {
         val juzVerses = OfflineQuranDatabase.getAllVerses(context).filter { it.juz == juzNumber }
         if (juzVerses.isEmpty()) return false
         val allAyahsPresent = juzVerses.all { v ->
-            val f = getOfflineAyahFile(context, reciterId, v.surahNumber, v.ayahNumber)
-            f.exists() && f.length() > MIN_VALID_AUDIO_BYTES
+            hasValidOfflineAudio(context, reciterId, getAyahFileName(v.surahNumber, v.ayahNumber))
         }
         if (allAyahsPresent) return true
         val surahsInJuz = juzVerses.map { it.surahNumber }.distinct()
         return surahsInJuz.isNotEmpty() && surahsInJuz.all { s ->
-            val sf = getOfflineSurahFile(context, reciterId, s)
-            sf.exists() && sf.length() > MIN_VALID_AUDIO_BYTES
+            hasValidOfflineAudio(context, reciterId, getSurahFileName(s))
         }
     }
 
@@ -342,16 +353,20 @@ object QuranAudioPlayerManager {
     }
 
     fun refreshOfflineStorageStats(context: Context, reciter: QuranReciter = _playbackState.value.selectedReciter) {
-        val dir = getReciterOfflineDir(context.applicationContext, reciter.id)
+        val appCtx = context.applicationContext
+        val (extSurahs, extAyahs, extBytes) = ExternalSafAudioStorage.scanExternalStats(appCtx, reciter.id, forceRefresh = true)
+        val dir = getReciterOfflineDir(appCtx, reciter.id)
         val files = dir.listFiles().orEmpty()
-        var totalBytes = 0L
-        var surahsCount = 0
-        var ayahsCount = 0
+        var totalBytes = extBytes
+        var surahsCount = extSurahs
+        var ayahsCount = extAyahs
         for (f in files) {
-            if (f.isFile && f.length() > MIN_VALID_AUDIO_BYTES) {
-                totalBytes += f.length()
-                if (f.name.startsWith("surah_")) surahsCount++
-                else if (f.name.startsWith("ayah_")) ayahsCount++
+            if (f.isFile && !f.name.endsWith(".tmp") && f.length() > MIN_VALID_AUDIO_BYTES) {
+                if (!ExternalSafAudioStorage.hasValidExternalFile(appCtx, reciter.id, f.name)) {
+                    totalBytes += f.length()
+                    if (f.name.startsWith("surah_")) surahsCount++
+                    else if (f.name.startsWith("ayah_")) ayahsCount++
+                }
             }
         }
         val sizeMb = (totalBytes.toFloat() / (1024f * 1024f))
@@ -413,8 +428,12 @@ object QuranAudioPlayerManager {
             try {
                 // 1. Download Full Surah MP3
                 ensureActive()
-                val surahDest = getOfflineSurahFile(appCtx, reciter.id, safeSurah)
-                val surahOk = downloadUrlToFileIfMissing(reciter.getMp3QuranSurahUrl(safeSurah), surahDest)
+                val surahOk = downloadAudioForReciterIfMissing(
+                    appCtx,
+                    reciter.id,
+                    getSurahFileName(safeSurah),
+                    reciter.getMp3QuranSurahUrl(safeSurah)
+                )
                 if (surahOk) completed++ else failed++
                 _downloadState.value = _downloadState.value.copy(
                     completedFiles = completed,
@@ -427,10 +446,11 @@ object QuranAudioPlayerManager {
                     _downloadState.value = _downloadState.value.copy(
                         currentItemLabel = "سورة $surahName • الآية ${verse.ayahNumber} من ${verses.size}"
                     )
-                    val ayahDest = getOfflineAyahFile(appCtx, reciter.id, safeSurah, verse.ayahNumber)
-                    val ok = downloadUrlToFileIfMissing(
-                        reciter.getAyahStreamUrl(safeSurah, verse.ayahNumber),
-                        ayahDest
+                    val ok = downloadAudioForReciterIfMissing(
+                        appCtx,
+                        reciter.id,
+                        getAyahFileName(safeSurah, verse.ayahNumber),
+                        reciter.getAyahStreamUrl(safeSurah, verse.ayahNumber)
                     )
                     if (ok) completed++ else failed++
                     _downloadState.value = _downloadState.value.copy(completedFiles = completed)
@@ -523,8 +543,13 @@ object QuranAudioPlayerManager {
                     _downloadState.value = _downloadState.value.copy(
                         currentItemLabel = "الجزء $safeJuz • تحميل سورة $surahName"
                     )
-                    val surahDest = getOfflineSurahFile(appCtx, reciter.id, surahNum)
-                    if (downloadUrlToFileIfMissing(reciter.getMp3QuranSurahUrl(surahNum), surahDest)) {
+                    if (downloadAudioForReciterIfMissing(
+                            appCtx,
+                            reciter.id,
+                            getSurahFileName(surahNum),
+                            reciter.getMp3QuranSurahUrl(surahNum)
+                        )
+                    ) {
                         completed++
                     }
                     _downloadState.value = _downloadState.value.copy(completedFiles = completed)
@@ -536,10 +561,11 @@ object QuranAudioPlayerManager {
                     _downloadState.value = _downloadState.value.copy(
                         currentItemLabel = "الجزء $safeJuz • سورة ${verse.surahNameAr} آية ${verse.ayahNumber} (${idx + 1}/${juzVerses.size})"
                     )
-                    val ayahDest = getOfflineAyahFile(appCtx, reciter.id, verse.surahNumber, verse.ayahNumber)
-                    if (downloadUrlToFileIfMissing(
-                            reciter.getAyahStreamUrl(verse.surahNumber, verse.ayahNumber),
-                            ayahDest
+                    if (downloadAudioForReciterIfMissing(
+                            appCtx,
+                            reciter.id,
+                            getAyahFileName(verse.surahNumber, verse.ayahNumber),
+                            reciter.getAyahStreamUrl(verse.surahNumber, verse.ayahNumber)
                         )
                     ) {
                         completed++
@@ -628,8 +654,12 @@ object QuranAudioPlayerManager {
                     _downloadState.value = _downloadState.value.copy(
                         currentItemLabel = "جاري تحميل سورة $surahName ($surahNum / 114)"
                     )
-                    val destFile = getOfflineSurahFile(appCtx, reciter.id, surahNum)
-                    val ok = downloadUrlToFileIfMissing(reciter.getMp3QuranSurahUrl(surahNum), destFile)
+                    val ok = downloadAudioForReciterIfMissing(
+                        appCtx,
+                        reciter.id,
+                        getSurahFileName(surahNum),
+                        reciter.getMp3QuranSurahUrl(surahNum)
+                    )
                     if (ok) {
                         completed++
                     }
@@ -694,27 +724,41 @@ object QuranAudioPlayerManager {
     }
 
     fun deleteOfflineAudioForReciter(context: Context, reciter: QuranReciter = _playbackState.value.selectedReciter) {
+        val appCtx = context.applicationContext
         cancelActiveDownload(silent = true)
-        val dir = getReciterOfflineDir(context.applicationContext, reciter.id)
-        var deletedCount = 0
+        val extDeleted = ExternalSafAudioStorage.deleteAllExternalFilesForReciter(appCtx, reciter.id)
+        val dir = getReciterOfflineDir(appCtx, reciter.id)
+        var deletedCount = extDeleted
         dir.listFiles()?.forEach { f ->
             if (f.isFile && f.delete()) {
                 deletedCount++
             }
         }
         AppDiagnosticLogger.logDownload("حذف الملفات الصوتية الأوفلاين", "القارئ: ${reciter.nameAr} • المحذوف: $deletedCount")
-        refreshOfflineStorageStats(context.applicationContext, reciter)
+        refreshOfflineStorageStats(appCtx, reciter)
         _downloadState.value = _downloadState.value.copy(
             statusMessage = "تم حذف الملفات المحملة أوفلاين للقارئ ${reciter.nameAr}",
             errorMessage = null
         )
     }
 
-    private fun downloadUrlToFileIfMissing(urlString: String, targetFile: File): Boolean {
-        if (targetFile.exists() && targetFile.length() > MIN_VALID_AUDIO_BYTES) {
+    private fun downloadAudioForReciterIfMissing(
+        context: Context,
+        reciterId: String,
+        fileName: String,
+        urlString: String
+    ): Boolean {
+        if (hasValidOfflineAudio(context, reciterId, fileName)) {
             return true
         }
-        val tempFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
+        val useExternalSaf = ExternalSafAudioStorage.getConfiguredTreeUri(context) != null
+        val targetFile = File(getReciterOfflineDir(context, reciterId), fileName)
+        val tempDir = if (useExternalSaf) {
+            File(context.cacheDir, "audio_dl_tmp").apply { if (!exists()) mkdirs() }
+        } else {
+            targetFile.parentFile
+        }
+        val tempFile = File(tempDir, "${reciterId}_${fileName}.tmp")
         var connection: HttpURLConnection? = null
         return try {
             val url = URL(urlString)
@@ -739,9 +783,21 @@ object QuranAudioPlayerManager {
                     }
                 }
                 if (tempFile.exists() && tempFile.length() > MIN_VALID_AUDIO_BYTES) {
-                    if (targetFile.exists()) targetFile.delete()
-                    tempFile.renameTo(targetFile)
-                    true
+                    if (useExternalSaf) {
+                        val writtenToSaf = tempFile.inputStream().use { input ->
+                            ExternalSafAudioStorage.writeStreamToExternalFile(context, reciterId, fileName, input)
+                        }
+                        tempFile.delete()
+                        if (writtenToSaf) {
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        if (targetFile.exists()) targetFile.delete()
+                        tempFile.renameTo(targetFile)
+                        true
+                    }
                 } else {
                     tempFile.delete()
                     false
@@ -766,9 +822,42 @@ object QuranAudioPlayerManager {
     // AUDIO PLAYBACK (OFFLINE-FIRST WITH ONLINE STREAM FALLBACK)
     // =========================================================================
 
+    private fun setPlayerDataSourceOfflineFirst(
+        context: Context,
+        mp: MediaPlayer,
+        reciterId: String,
+        fileName: String,
+        onlineUrl: String
+    ): Pair<Boolean, Boolean> {
+        // Returns Pair(isPlayingOffline, isExternalSaf)
+        val safUri = ExternalSafAudioStorage.getExternalAudioUri(context, reciterId, fileName)
+        if (safUri != null) {
+            try {
+                val pfd = context.contentResolver.openFileDescriptor(safUri, "r")
+                if (pfd != null) {
+                    pfd.use { descriptor ->
+                        mp.setDataSource(descriptor.fileDescriptor)
+                    }
+                    return true to true
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "SAF audio open failed for $fileName: ${e.message}")
+            }
+        }
+
+        val localFile = File(getReciterOfflineDir(context, reciterId), fileName)
+        if (localFile.exists() && localFile.length() > MIN_VALID_AUDIO_BYTES) {
+            mp.setDataSource(localFile.absolutePath)
+            return true to false
+        }
+
+        mp.setDataSource(onlineUrl)
+        return false to false
+    }
+
     /**
      * Plays a specific Ayah with offline-first priority:
-     * 1) Checks local offline Ayah MP3 file (`ayah_XXX_YYY.mp3`).
+     * 1) Checks external SAF audio folder (`ayah_XXX_YYY.mp3`), then internal offline file.
      * 2) Otherwise streams online from everyayah.com.
      * 3) If online stream fails, falls back to local or online Full Surah MP3.
      */
@@ -784,13 +873,8 @@ object QuranAudioPlayerManager {
         val appCtx = context.applicationContext
         val state = _playbackState.value
         val reciter = state.selectedReciter
-        val localAyahFile = getOfflineAyahFile(appCtx, reciter.id, surahNumber, ayahNumber)
-        val hasLocalAyah = localAyahFile.exists() && localAyahFile.length() > MIN_VALID_AUDIO_BYTES
-        val dataSource = if (hasLocalAyah) {
-            localAyahFile.absolutePath
-        } else {
-            reciter.getAyahStreamUrl(surahNumber, ayahNumber)
-        }
+        val ayahFileName = getAyahFileName(surahNumber, ayahNumber)
+        val hasLocalAyah = hasValidOfflineAudio(appCtx, reciter.id, ayahFileName)
 
         AppDiagnosticLogger.logAudio(
             if (hasLocalAyah) "تشغيل آية (أوفلاين)" else "تشغيل آية (أونلاين)",
@@ -819,13 +903,19 @@ object QuranAudioPlayerManager {
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build()
             )
-            mp.setDataSource(dataSource)
+            val (usedOffline, usedSaf) = setPlayerDataSourceOfflineFirst(
+                context = appCtx,
+                mp = mp,
+                reciterId = reciter.id,
+                fileName = ayahFileName,
+                onlineUrl = reciter.getAyahStreamUrl(surahNumber, ayahNumber)
+            )
             mp.setOnPreparedListener { player ->
                 player.start()
                 _playbackState.value = _playbackState.value.copy(
                     isPlaying = true,
                     isLoading = false,
-                    isPlayingOfflineFile = hasLocalAyah,
+                    isPlayingOfflineFile = usedOffline,
                     errorMessage = null
                 )
             }
@@ -834,9 +924,10 @@ object QuranAudioPlayerManager {
             }
             mp.setOnErrorListener { _, what, extra ->
                 Log.w(TAG, "Ayah playback error ($what/$extra), falling back to full surah")
-                if (hasLocalAyah) {
-                    // Corrupted local file: delete and try full surah or online
-                    localAyahFile.delete()
+                if (usedSaf) {
+                    ExternalSafAudioStorage.deleteExternalFileIfExists(appCtx, reciter.id, ayahFileName)
+                } else if (usedOffline) {
+                    getOfflineAyahFile(appCtx, reciter.id, surahNumber, ayahNumber).delete()
                 }
                 playFullSurahFromMp3Quran(appCtx, surahNumber, surahNameAr, page)
                 true
@@ -846,8 +937,7 @@ object QuranAudioPlayerManager {
             Log.e(TAG, "Error playing Ayah", e)
             AppDiagnosticLogger.logError("playAyahOnline", e.localizedMessage ?: "Ayah playback error", e)
             // If offline full-surah exists, fallback to it
-            val localSurahFile = getOfflineSurahFile(appCtx, reciter.id, surahNumber)
-            if (localSurahFile.exists() && localSurahFile.length() > MIN_VALID_AUDIO_BYTES) {
+            if (hasValidOfflineAudio(appCtx, reciter.id, getSurahFileName(surahNumber))) {
                 playFullSurahFromMp3Quran(appCtx, surahNumber, surahNameAr, page)
             } else {
                 _playbackState.value = _playbackState.value.copy(
@@ -861,7 +951,7 @@ object QuranAudioPlayerManager {
 
     /**
      * Plays the full Surah with offline-first priority:
-     * 1) Checks local offline Surah MP3 (`surah_XXX.mp3`).
+     * 1) Checks external SAF audio folder (`surah_XXX.mp3`), then internal offline Surah MP3.
      * 2) Otherwise streams directly from mp3quran.net official server.
      */
     fun playFullSurahFromMp3Quran(
@@ -874,13 +964,8 @@ object QuranAudioPlayerManager {
         val appCtx = context.applicationContext
         val state = _playbackState.value
         val reciter = state.selectedReciter
-        val localSurahFile = getOfflineSurahFile(appCtx, reciter.id, surahNumber)
-        val hasLocalSurah = localSurahFile.exists() && localSurahFile.length() > MIN_VALID_AUDIO_BYTES
-        val dataSource = if (hasLocalSurah) {
-            localSurahFile.absolutePath
-        } else {
-            reciter.getMp3QuranSurahUrl(surahNumber)
-        }
+        val surahFileName = getSurahFileName(surahNumber)
+        val hasLocalSurah = hasValidOfflineAudio(appCtx, reciter.id, surahFileName)
 
         AppDiagnosticLogger.logAudio(
             if (hasLocalSurah) "تشغيل سورة كاملة (أوفلاين)" else "تشغيل سورة كاملة (أونلاين)",
@@ -908,13 +993,19 @@ object QuranAudioPlayerManager {
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build()
             )
-            mp.setDataSource(dataSource)
+            val (usedOffline, usedSaf) = setPlayerDataSourceOfflineFirst(
+                context = appCtx,
+                mp = mp,
+                reciterId = reciter.id,
+                fileName = surahFileName,
+                onlineUrl = reciter.getMp3QuranSurahUrl(surahNumber)
+            )
             mp.setOnPreparedListener { player ->
                 player.start()
                 _playbackState.value = _playbackState.value.copy(
                     isPlaying = true,
                     isLoading = false,
-                    isPlayingOfflineFile = hasLocalSurah,
+                    isPlayingOfflineFile = usedOffline,
                     errorMessage = null
                 )
             }
@@ -929,6 +1020,11 @@ object QuranAudioPlayerManager {
                 }
             }
             mp.setOnErrorListener { _, what, extra ->
+                if (usedSaf) {
+                    ExternalSafAudioStorage.deleteExternalFileIfExists(appCtx, reciter.id, surahFileName)
+                } else if (usedOffline) {
+                    getOfflineSurahFile(appCtx, reciter.id, surahNumber).delete()
+                }
                 AppDiagnosticLogger.logError(
                     "playFullSurah",
                     "فشل تشغيل السورة ($surahNameAr) كود: $what/$extra"
@@ -1245,12 +1341,6 @@ object QuranAudioPlayerManager {
     ) {
         try {
             val reciter = _playbackState.value.selectedReciter
-            val localAyah = getOfflineAyahFile(context, reciter.id, surahNumber, ayahNumber)
-            val ayahSource = if (localAyah.exists() && localAyah.length() > MIN_VALID_AUDIO_BYTES) {
-                localAyah.absolutePath
-            } else {
-                reciter.getAyahStreamUrl(surahNumber, ayahNumber)
-            }
             val mp = MediaPlayer()
             wordMediaPlayer = mp
             mp.setAudioAttributes(
@@ -1259,7 +1349,13 @@ object QuranAudioPlayerManager {
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
-            mp.setDataSource(ayahSource)
+            setPlayerDataSourceOfflineFirst(
+                context = context,
+                mp = mp,
+                reciterId = reciter.id,
+                fileName = getAyahFileName(surahNumber, ayahNumber),
+                onlineUrl = reciter.getAyahStreamUrl(surahNumber, ayahNumber)
+            )
             mp.setOnPreparedListener { player ->
                 if (_activeWordState.value?.wordKey != wordKey) {
                     releaseWordMediaPlayerOnly()

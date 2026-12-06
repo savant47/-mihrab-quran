@@ -27,6 +27,8 @@ import com.example.ui.screens.SplashScreen
 import com.example.ui.theme.KhatmaTheme
 import com.example.ui.viewmodel.KhatmaUiState
 import com.example.ui.viewmodel.KhatmaViewModel
+import com.example.update.AppUpdateState
+import com.example.update.GitHubAppUpdateManager
 
 class MainActivity : ComponentActivity() {
 
@@ -75,6 +77,17 @@ fun AppNavigation(
 
     LaunchedEffect(Unit) {
         khatmaViewModel.observeUserData()
+    }
+
+    val updateState by GitHubAppUpdateManager.updateState.collectAsState()
+    var dismissedUpdateTag by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(showSplashScreen) {
+        if (!showSplashScreen &&
+            GitHubAppUpdateManager.isAutoCheckEnabled(context) &&
+            GitHubAppUpdateManager.updateState.value is AppUpdateState.Idle
+        ) {
+            GitHubAppUpdateManager.checkForUpdate(context)
+        }
     }
 
     if (showSplashScreen) {
@@ -138,6 +151,38 @@ fun AppNavigation(
             onStartNextKhatma = { khatmaViewModel.startNextKhatma() },
             onDismissCompletionDialog = { khatmaViewModel.dismissCompletionDialog() }
         )
+
+        val availableState = updateState as? AppUpdateState.Available
+        if (availableState != null && dismissedUpdateTag != availableState.release.tagName) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { dismissedUpdateTag = availableState.release.tagName },
+                title = {
+                    androidx.compose.material3.Text("تحديث جديد متاح (${availableState.release.tagName})")
+                },
+                text = {
+                    androidx.compose.material3.Text(
+                        "يتوفر إصدار أحدث من تطبيق محرابي على GitHub (${availableState.release.remoteVersionName}). هل تريد تنزيله وتثبيته الآن مع الحفاظ على بياناتك؟"
+                    )
+                },
+                confirmButton = {
+                    androidx.compose.material3.Button(
+                        onClick = {
+                            dismissedUpdateTag = availableState.release.tagName
+                            GitHubAppUpdateManager.downloadAndInstallUpdate(context, availableState.release)
+                        }
+                    ) {
+                        androidx.compose.material3.Text("تحديث الآن")
+                    }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = { dismissedUpdateTag = availableState.release.tagName }
+                    ) {
+                        androidx.compose.material3.Text("لاحقاً")
+                    }
+                }
+            )
+        }
     }
 }
 

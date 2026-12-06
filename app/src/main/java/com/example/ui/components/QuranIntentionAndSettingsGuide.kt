@@ -771,6 +771,21 @@ fun ComprehensiveSettingsAndGuideTab(
             }
         }
 
+        // 4B. CARD 2B: In-App GitHub Updater & External Audio Folder (1.85 GB Protection)
+        SettingsExpandableSectionCard(
+            title = "🔄 التحديث المباشر (GitHub) ومجلد الصوتيات",
+            subtitle = "فحص وتثبيت التحديثات من GitHub وحفظ الصوتيات في مجلد خارجي دائم لا يُفقد",
+            icon = Icons.Default.Download,
+            badgeText = "تحديث ومجلد",
+            isExpanded = expandedSection == "app_update_and_audio",
+            onToggle = {
+                expandedSection = if (expandedSection == "app_update_and_audio") null else "app_update_and_audio"
+            },
+            testTag = "settings_card_update_and_audio"
+        ) {
+            UpdateAndAudioStorageSettingsContent()
+        }
+
         // 5. CARD 3: Adhan & Prayer Times Settings (إعدادات الأذان ومواقيت الصلاة)
         SettingsExpandableSectionCard(
             title = "🕌 إعدادات الأذان ومواقيت الصلاة والموقع",

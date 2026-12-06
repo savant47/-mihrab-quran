@@ -34,11 +34,12 @@ jobs:
 
       - name: Prepare Release Keystore (Preserving App Upgrade Signature)
         run: |
-          if [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
-          elif [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          if [ ! -f debug.keystore.base64 ]; then
+            echo "ERROR: debug.keystore.base64 is missing! Refusing to generate a mismatched signing key."
+            exit 1
           fi
+          base64 -d debug.keystore.base64 > debug.keystore
+          keytool -list -keystore debug.keystore -storepass android | grep -E "SHA1|SHA256" || true
           rm -f my-upload-key.jks
           keytool -importkeystore \
             -srckeystore debug.keystore \
@@ -76,7 +77,7 @@ jobs:
         run: |
           cat <<EOF > version.json
           {
-            "versionCode": $((100 + ${{ github.run_number }})),
+            "versionCode": $((1000 + ${{ github.run_number }})),
             "versionName": "1.0.${{ github.run_number }}",
             "buildType": "release",
             "commitSha": "${{ github.sha }}",
