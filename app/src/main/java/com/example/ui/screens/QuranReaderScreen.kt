@@ -48,7 +48,9 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -125,6 +127,18 @@ internal fun mushafAyahRosetteGlyph(ayahNumber: Int): String {
         Char(0xFC00 + (ayahNumber - 1)).toString()
     } else {
         "\u06DD${toArabicIndicDigits(ayahNumber)}"
+    }
+}
+
+private fun isAyahRosetteStartChar(ch: Char): Boolean {
+    return ch == '\u06DD' || ch in '\uFC00'..'\uFD1D'
+}
+
+private fun stripBackgroundsForStrokeOverlay(source: AnnotatedString): AnnotatedString {
+    if (source.isEmpty()) return source
+    return buildAnnotatedString {
+        append(source)
+        addStyle(SpanStyle(background = Color.Transparent), 0, source.length)
     }
 }
 
@@ -361,7 +375,7 @@ fun QuranReaderScreen(
 
     val pageBgColor = if (isNightMushafMode) Color(0xFF0B1520) else Color(0xFFF6F7F9)
     val pageCardColor = if (isNightMushafMode) Color(0xFF101F2E) else Color(0xFFFFFFFF)
-    val textColor = if (isNightMushafMode) Color(0xFFF5EFE0) else Color(0xFF1A1A1A)
+    val textColor = if (isNightMushafMode) Color(0xFFF5EFE0) else Color(0xFF111111)
     val secondaryTextColor = if (isNightMushafMode) Color(0xFFB8C7D9) else Color(0xFF4B5563)
 
     Box(
@@ -383,15 +397,15 @@ fun QuranReaderScreen(
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                        .border(1.dp, GoldBorder, RoundedCornerShape(16.dp)),
-                    shape = RoundedCornerShape(16.dp),
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .border(1.dp, GoldBorder, RoundedCornerShape(14.dp)),
+                    shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
                     ) {
                         // Row 1: Page Navigation, Track Badge & Save Stop Point Button
                         Row(
@@ -504,7 +518,7 @@ fun QuranReaderScreen(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
 
                         // Row 2: Quick Action Toolbar (Index, Search, Audio Reciter Settings, Display Mode, Font, Theme)
                         Row(
@@ -659,7 +673,7 @@ fun QuranReaderScreen(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
 
                         // Row 3: Concise Dedicated Full-Screen Mushaf Button
                         Button(
@@ -673,10 +687,10 @@ fun QuranReaderScreen(
                             ),
                             border = BorderStroke(1.dp, GoldAccent),
                             shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = 36.dp)
+                                .defaultMinSize(minHeight = 32.dp)
                                 .testTag("toggle_fullscreen_mushaf_button")
                         ) {
                             Icon(
@@ -3292,13 +3306,14 @@ internal fun buildMushafGroupAnnotatedText(
                 isBookmarked -> EmeraldGreen
                 isMemorized -> GoldAccent
                 isNightMode -> GoldAccent
-                else -> Color(0xFFB07D12)
+                else -> Color(0xFF8A5D00)
             }
 
             withStyle(
                 style = SpanStyle(
                     color = ayahOrnamentColor,
-                    background = bgHighlight
+                    background = bgHighlight,
+                    textGeometricTransform = TextGeometricTransform(scaleX = 0.35f)
                 )
             ) {
                 append(" ")
@@ -3320,7 +3335,13 @@ internal fun buildMushafGroupAnnotatedText(
             }
 
             if (v.endsJuz) {
-                withStyle(SpanStyle(color = textColor, background = bgHighlight)) {
+                withStyle(
+                    SpanStyle(
+                        color = textColor,
+                        background = bgHighlight,
+                        textGeometricTransform = TextGeometricTransform(scaleX = 0.45f)
+                    )
+                ) {
                     append(" ")
                 }
                 appendInlineContent("JUZ_END_${v.juz}", "۞")
@@ -3555,13 +3576,13 @@ private fun DrawScope.drawMushafWordOverlays(
             val lineTop = layout.getLineTop(lineIdx)
             val lineBottom = layout.getLineBottom(lineIdx)
             val lineH = (lineBottom - lineTop).coerceAtLeast(16f)
-            val ribbonW = (lineH * 0.24f).coerceAtLeast(8f)
-            val ribbonH = (lineH * ribbonHeightFactor).coerceAtLeast(14f)
+            val ribbonW = (lineH * 0.20f).coerceAtLeast(7f)
+            val ribbonH = (lineH * ribbonHeightFactor).coerceAtLeast(12f)
             val cx = ((minLeft + maxRight) * 0.5f).coerceIn(
                 ribbonW * 0.5f,
                 (size.width - ribbonW * 0.5f).coerceAtLeast(ribbonW * 0.5f)
             )
-            val topY = lineTop + lineH * 0.14f
+            val topY = lineTop + lineH * 0.04f
             drawWaqfGreenRibbonOnCanvas(
                 left = cx - ribbonW * 0.5f,
                 top = topY,
@@ -3606,17 +3627,27 @@ private fun buildJustifiedMushafLine(
     )
     val naturalWidth = (baseLayout.getLineRight(0) - baseLayout.getLineLeft(0)).coerceAtLeast(0f)
     val inlineRanges = lineBase.getStringAnnotations(INLINE_CONTENT_TAG, 0, lineBase.length)
+    val raw = lineBase.text
     val spaceIndices = buildList {
-        val raw = lineBase.text
         for (k in raw.indices) {
             if (raw[k] == ' ' && inlineRanges.none { k in it.start until it.end }) {
                 add(k)
             }
         }
     }
+    // Keep ayah number rosettes snugly paired with their preceding word; stretch only true inter-word gaps.
+    val wordSpaceIndices = spaceIndices.filterNot { idx ->
+        idx + 1 < raw.length && isAyahRosetteStartChar(raw[idx + 1])
+    }
+    val stretchIndices = if (wordSpaceIndices.isNotEmpty()) wordSpaceIndices else spaceIndices
 
-    val deficitPx = targetWidthPx - naturalWidth
-    if (!shouldJustify || spaceIndices.isEmpty() || deficitPx <= 1.5f) {
+    val maxExtraPerSpacePx = with(density) { (singleLineStyle.fontSize.toPx() * 0.62f).coerceAtLeast(3f) }
+    val cappedTargetWidthPx = minOf(
+        targetWidthPx,
+        naturalWidth + stretchIndices.size * maxExtraPerSpacePx
+    )
+    val deficitPx = cappedTargetWidthPx - naturalWidth
+    if (!shouldJustify || stretchIndices.isEmpty() || naturalWidth < targetWidthPx * 0.56f || deficitPx <= 1.5f) {
         return lineBase to naturalWidth
     }
 
@@ -3624,7 +3655,7 @@ private fun buildJustifiedMushafLine(
         val safeGap = gapSp.coerceAtLeast(0f).sp
         return buildAnnotatedString {
             append(lineBase)
-            for (pos in spaceIndices) {
+            for (pos in stretchIndices) {
                 addStyle(SpanStyle(letterSpacing = safeGap), pos, pos + 1)
             }
         }
@@ -3642,7 +3673,7 @@ private fun buildJustifiedMushafLine(
         return (layout.getLineRight(0) - layout.getLineLeft(0)).coerceAtLeast(0f)
     }
 
-    val initialGapSp = with(density) { (deficitPx / spaceIndices.size.toFloat()).toSp().value }
+    val initialGapSp = with(density) { (deficitPx / stretchIndices.size.toFloat()).toSp().value }
     val firstAttempt = applySpaceLetterSpacing(initialGapSp)
     val w1 = measureSingleLineWidth(firstAttempt)
     val added1 = w1 - naturalWidth
@@ -3661,10 +3692,10 @@ private fun buildJustifiedMushafLine(
 
     // Fallback: horizontal scaleX on space runs if letterSpacing on space had no advance delta
     fun applySpaceScaleX(scaleX: Float): AnnotatedString {
-        val safeScale = scaleX.coerceIn(1f, 8f)
+        val safeScale = scaleX.coerceIn(1f, 6f)
         return buildAnnotatedString {
             append(lineBase)
-            for (pos in spaceIndices) {
+            for (pos in stretchIndices) {
                 addStyle(
                     SpanStyle(textGeometricTransform = TextGeometricTransform(scaleX = safeScale)),
                     pos,
@@ -3675,7 +3706,7 @@ private fun buildJustifiedMushafLine(
     }
 
     val approxSpaceWidthPx = with(density) { (singleLineStyle.fontSize.toPx() * 0.24f).coerceAtLeast(2f) }
-    val initialScaleX = 1f + (deficitPx / (spaceIndices.size * approxSpaceWidthPx))
+    val initialScaleX = 1f + (deficitPx / (stretchIndices.size * approxSpaceWidthPx))
     val scaled1 = applySpaceScaleX(initialScaleX)
     val sw1 = measureSingleLineWidth(scaled1)
     val scaleAdded1 = sw1 - naturalWidth
@@ -3762,12 +3793,33 @@ internal fun MushafPageContent(
     // Darker verse number color (#6B4E00) in light mode, warm gold in dark mode
     val verseNumberInnerColor = if (isNightMode) Color(0xFFFFE082) else Color(0xFF6B4E00)
 
+    val topBarMilestoneInfo = remember(juzEndVersesOnPage, juzStartVersesOnPage, rubStartVersesOnPage, isNightMode) {
+        when {
+            juzEndVersesOnPage.isNotEmpty() -> {
+                val v = juzEndVersesOnPage.first()
+                val accent = if (isNightMode) Color(0xFF34D399) else Color(0xFF067A4F)
+                "ختام ج ${toArabicIndicDigits(v.juz)}" to accent
+            }
+            juzStartVersesOnPage.isNotEmpty() -> {
+                val v = juzStartVersesOnPage.first()
+                val accent = if (isNightMode) Color(0xFF34D399) else Color(0xFF067A4F)
+                "بداية ج ${toArabicIndicDigits(v.juz)}" to accent
+            }
+            rubStartVersesOnPage.isNotEmpty() -> {
+                val v = rubStartVersesOnPage.first()
+                val accent = rubFractionAccentColor(v.rubInHizb, isNightMode)
+                rubFractionShortLabel(v.rubInHizb) to accent
+            }
+            else -> null
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .padding(
-                horizontal = if (isFullScreen) 2.dp else 6.dp,
-                vertical = if (isFullScreen) 1.dp else 2.dp
+                horizontal = if (isFullScreen) 1.dp else 4.dp,
+                vertical = if (isFullScreen) 1.dp else 1.5.dp
             )
             .then(
                 if (isFullScreen) {
@@ -3777,94 +3829,130 @@ internal fun MushafPageContent(
                 } else {
                     Modifier
                         .border(
-                            width = 2.2.dp,
+                            width = 1.8.dp,
                             brush = Brush.verticalGradient(
                                 colors = listOf(GoldAccent, GoldBorder, GoldAccent)
                             ),
-                            shape = RoundedCornerShape(16.dp)
+                            shape = RoundedCornerShape(14.dp)
                         )
-                        .padding(3.dp)
-                        .border(1.dp, GoldBorder, RoundedCornerShape(13.dp))
-                        .clip(RoundedCornerShape(13.dp))
+                        .padding(2.dp)
+                        .border(1.dp, GoldBorder, RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(12.dp))
                 }
             )
             .background(pageCardColor),
         contentAlignment = Alignment.TopCenter
     ) {
-        // Reading column: edge-to-edge on fullscreen phones (6.dp padding) and balanced on tablets
+        // Reading column: minimal horizontal inset (~6-8dp total) to maximize Mushaf line width and default font size
         Column(
             modifier = Modifier
-                .widthIn(max = if (isFullScreen) 820.dp else 736.dp)
+                .widthIn(max = if (isFullScreen) 840.dp else 760.dp)
                 .fillMaxSize()
                 .padding(
-                    horizontal = if (isFullScreen) 6.dp else 10.dp,
-                    vertical = if (isFullScreen) 2.dp else 4.dp
+                    horizontal = if (isFullScreen) 2.dp else 4.dp,
+                    vertical = if (isFullScreen) 1.dp else 1.5.dp
                 ),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // 1. Clean Single-Row Header (No clipped Rub' pill; shows Surah + Juz/Hizb + Sajdah badge + controls)
+            // 1. Compact Single-Row Header (Surah + Juz/Hizb + Inline Rub'/Juz Milestone + Sajdah + Controls)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(0.9.dp, GoldBorder, RoundedCornerShape(10.dp))
+                    .border(0.9.dp, GoldBorder, RoundedCornerShape(9.dp))
                     .background(
                         if (isNightMode) Color(0xFF162A3F).copy(alpha = 0.85f)
                         else Color(0xFFFAFBFD),
-                        RoundedCornerShape(10.dp)
+                        RoundedCornerShape(9.dp)
                     )
-                    .padding(horizontal = if (isFullScreen) 6.dp else 8.dp, vertical = if (isFullScreen) 1.dp else 2.dp),
+                    .padding(horizontal = if (isFullScreen) 5.dp else 7.dp, vertical = if (isFullScreen) 1.dp else 1.5.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Right in RTL: Surah Name + Juz/Hizb + Vivid Sajdah badge if present
+                // Right in RTL: Surah Name + Juz/Hizb + Inline Rub'/Juz Milestone + Sajdah badge
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(end = 6.dp),
+                        .padding(end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = "سُورَةُ $surahName",
                         fontFamily = AmiriFontFamily,
                         fontWeight = FontWeight.Bold,
-                        fontSize = if (isFullScreen) 13.5.sp else 14.sp,
+                        fontSize = if (isFullScreen) 12.5.sp else 13.sp,
                         color = if (isNightMode) GoldAccent else Color(0xFF0F5257),
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
 
                     Text(
-                        text = "الجزء $juzNumber • الحزب $hizbNumber",
+                        text = if (topBarMilestoneInfo != null || hasSajdahOnPage) {
+                            "ج$juzNumber • ح$hizbNumber"
+                        } else {
+                            "الجزء $juzNumber • الحزب $hizbNumber"
+                        },
                         fontFamily = AmiriFontFamily,
-                        fontWeight = FontWeight.Normal,
-                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 10.5.sp,
                         color = if (isNightMode) Color(0xFFE6F1FF) else Color(0xFF1F2937),
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        softWrap = false
                     )
+
+                    if (topBarMilestoneInfo != null) {
+                        val (milestoneText, milestoneAccent) = topBarMilestoneInfo
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = milestoneAccent.copy(alpha = if (isNightMode) 0.18f else 0.12f),
+                            border = BorderStroke(0.9.dp, milestoneAccent),
+                            modifier = Modifier.testTag("header_rub_milestone_badge")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                RubAlHizbStarIcon(
+                                    isNightMode = isNightMode,
+                                    accentColor = milestoneAccent,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = milestoneText,
+                                    fontFamily = AmiriFontFamily,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 10.sp,
+                                    color = milestoneAccent,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
 
                     if (hasSajdahOnPage) {
                         Surface(
                             shape = RoundedCornerShape(50),
                             color = divineNameColor.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, divineNameColor)
+                            border = BorderStroke(0.9.dp, divineNameColor)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 SajdahMihrabIcon(
                                     isNightMode = isNightMode,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(12.dp)
                                 )
                                 Text(
                                     text = "سجدة",
                                     fontFamily = AmiriFontFamily,
                                     fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 12.sp,
+                                    fontSize = 10.sp,
                                     color = divineNameColor,
                                     maxLines = 1,
                                     softWrap = false
@@ -3874,97 +3962,100 @@ internal fun MushafPageContent(
                     }
                 }
 
-                // Left in RTL: Clear, Readable Arabic Text + Icon Buttons for Font Size, Search, and Fullscreen
+                // Left in RTL: Compact Controls for Font Size, Search, and Fullscreen
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    // Font size button with text label
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(7.dp),
                         color = if (showFontSizeSlider || fontSliderOffsetSp != 0f) EmeraldGreen.copy(alpha = 0.15f) else Color.Transparent,
                         border = BorderStroke(0.8.dp, if (showFontSizeSlider || fontSliderOffsetSp != 0f) EmeraldGreen else GoldBorder),
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(7.dp))
                             .clickable(onClick = onToggleFontSizeSlider)
                             .testTag("header_font_size_icon_button")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.FormatSize,
                                 contentDescription = "حجم الخط",
                                 tint = if (showFontSizeSlider || fontSliderOffsetSp != 0f) EmeraldGreen else GoldAccent,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(14.dp)
                             )
                             Text(
                                 text = "حجم الخط",
-                                fontSize = 11.sp,
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (showFontSizeSlider || fontSliderOffsetSp != 0f) EmeraldGreen else GoldAccent
+                                color = if (showFontSizeSlider || fontSliderOffsetSp != 0f) EmeraldGreen else GoldAccent,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
 
-                    // Search button with text label
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(7.dp),
                         color = Color.Transparent,
                         border = BorderStroke(0.8.dp, GoldBorder),
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(7.dp))
                             .clickable(onClick = onOpenSearch)
                             .testTag("header_search_icon_button")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Search,
                                 contentDescription = "بحث",
                                 tint = GoldAccent,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(14.dp)
                             )
                             Text(
                                 text = "بحث",
-                                fontSize = 11.sp,
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = GoldAccent
+                                color = GoldAccent,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
 
-                    // Fullscreen button with text label
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(7.dp),
                         color = Color.Transparent,
                         border = BorderStroke(0.8.dp, GoldBorder),
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(7.dp))
                             .clickable(onClick = { if (isFullScreen) onExitFullScreen() else onToggleFullScreen() })
                             .testTag("header_fullscreen_icon_button")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Icon(
                                 imageVector = if (isFullScreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
                                 contentDescription = if (isFullScreen) "خروج" else "ملء الشاشة",
                                 tint = GoldAccent,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(14.dp)
                             )
                             Text(
                                 text = if (isFullScreen) "تصغير" else "ملء",
-                                fontSize = 11.sp,
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = GoldAccent
+                                color = GoldAccent,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -4115,26 +4206,10 @@ internal fun MushafPageContent(
                 }
             }
 
-            // 1B. Enlarged Ornamental Juz Transition & Rub' Al-Hizb Milestone Banner inside the page
-            if (juzEndVersesOnPage.isNotEmpty() || juzStartVersesOnPage.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(1.dp))
-                JuzMilestoneBanner(
-                    juzEndVerses = juzEndVersesOnPage,
-                    juzStartVerses = juzStartVersesOnPage,
-                    isNightMode = isNightMode
-                )
-            } else if (rubStartVersesOnPage.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(1.dp))
-                RubAlHizbMilestoneBanner(
-                    rubStartVerses = rubStartVersesOnPage,
-                    isNightMode = isNightMode
-                )
-            }
-
             // 2. Main Verses Viewport:
-            // - Regular weight (FontWeight.Normal / 400), KFGQPC Madinah Mushaf connected Uthmani script
-            // - Justified lines (TextAlign.Justify) edge-to-edge from right margin to left margin
-            // - Exact auto-fit to maximize font size and fill the full 15-line viewport height without gaps
+            // - Current KFGQPC Madinah Mushaf Uthmani font with SemiBold + crisp 0.55px contour stroke thickening
+            // - PlatformTextStyle(includeFontPadding = false) + 1.48x tight lineHeight to enlarge default font size
+            // - Strict 15-line Auto-Fit with vertical scroll disabled in default mode (enabled only when user enlarges)
             if (!isAyahByAyahMode) {
                 val surahGroups = remember(verses) {
                     val groups = mutableListOf<Pair<OfflineVerse, List<OfflineVerse>>>()
@@ -4161,9 +4236,9 @@ internal fun MushafPageContent(
                 val textMeasurer = rememberTextMeasurer()
                 var measuredSurahBannerHeightPx by remember { mutableIntStateOf(0) }
 
-                // KFGQPC HAFS has tall diacritics; 1.52x keeps harakat unclipped while leaving room to fill 15 lines evenly.
-                val lineHeightMultiplier = 1.52f
-                val horizontalSafeInsetDp = if (isFullScreen) 6.dp else 7.dp
+                // Tight cohesive line spacing (1.48x) with includeFontPadding = false maximizes default font size without clipping harakat.
+                val lineHeightMultiplier = 1.48f
+                val horizontalSafeInsetDp = 4.dp
 
                 BoxWithConstraints(
                     modifier = Modifier
@@ -4175,30 +4250,30 @@ internal fun MushafPageContent(
                 ) {
                     val availableWidthPx = constraints.maxWidth
                     val availableHeightPx = constraints.maxHeight
-                    val horizontalSafeInsetPx = with(density) { horizontalSafeInsetDp.toPx().toInt() }.coerceAtLeast(8)
+                    val horizontalSafeInsetPx = with(density) { horizontalSafeInsetDp.toPx().toInt() }.coerceAtLeast(6)
                     val textWrapWidthPx = (availableWidthPx - horizontalSafeInsetPx * 2).coerceAtLeast(100)
                     val blockVerticalPadPx = with(density) { 2.dp.toPx().toInt() }
-                    val basmalahVerticalPadPx = with(density) { 2.dp.toPx().toInt() } // matches .padding(vertical = 1.dp)
-                    val bottomSafetyCushionPx = with(density) { 4.dp.toPx().toInt() }
-                    val defaultSurahBannerPx = with(density) { 50.dp.toPx().toInt() }
+                    val basmalahVerticalPadPx = with(density) { 2.dp.toPx().toInt() }
+                    val topSafePadDp = 2.dp
+                    val bottomSafePadDp = 3.dp
+                    val verticalCushionPx = with(density) { (topSafePadDp + bottomSafePadDp + 3.dp).toPx().toInt() }
+                    val defaultSurahBannerPx = with(density) { 46.dp.toPx().toInt() }
                     val effectiveSurahBannerPx = if (measuredSurahBannerHeightPx > 0) {
                         measuredSurahBannerHeightPx + blockVerticalPadPx
                     } else {
                         defaultSurahBannerPx
                     }
 
-                    // Measure exact rendered Column height AND total line count at candidateFontSp.
-                    // Because every Mushaf line is rendered as its own 1-line Text(maxLines = 1, softWrap = false),
-                    // we sum each line's real 1-line box height rather than a single multi-line layout height.
-                    fun measurePageMetrics(candidateFontSp: Float): Pair<Int, Int> {
-                        if (availableWidthPx <= 0) return 0 to 0
+                    // Measure exact rendered Column height, total line count, and last-line fill ratio at candidateFontSp.
+                    fun measurePageMetrics(candidateFontSp: Float): Triple<Int, Int, Float> {
+                        if (availableWidthPx <= 0) return Triple(0, 0, 1f)
                         val candidateStyle = TextStyle(
                             fontFamily = MushafQuranFontFamily,
-                            fontWeight = FontWeight.Normal,
+                            fontWeight = FontWeight.SemiBold,
                             fontSize = candidateFontSp.sp,
                             lineHeight = (candidateFontSp * lineHeightMultiplier).sp,
                             fontFeatureSettings = QURAN_OPENTYPE_FONT_FEATURES,
-                            platformStyle = PlatformTextStyle(includeFontPadding = true),
+                            platformStyle = PlatformTextStyle(includeFontPadding = false),
                             lineHeightStyle = LineHeightStyle(
                                 alignment = LineHeightStyle.Alignment.Center,
                                 trim = LineHeightStyle.Trim.None
@@ -4227,12 +4302,13 @@ internal fun MushafPageContent(
                         ).size.height
                         val safeBaseLineH = maxOf(
                             baseSingleLineH,
-                            with(density) { (candidateFontSp * 1.38f).sp.toPx().toInt() }
+                            with(density) { (candidateFontSp * lineHeightMultiplier).sp.toPx().toInt() }
                         )
                         val safeWaqfOrInlineLineH = maxOf(safeBaseLineH, waqfInlineLineH)
 
                         var totalHeight = 0
                         var totalLines = 0
+                        var lastLineFillRatio = 1f
                         for ((firstV, groupVerses) in surahGroups) {
                             if (firstV.ayahNumber == 1) {
                                 totalHeight += effectiveSurahBannerPx
@@ -4278,12 +4354,16 @@ internal fun MushafPageContent(
                                 }
                                 totalHeight += (if (hasTallToken) safeWaqfOrInlineLineH else safeBaseLineH) + 1
                             }
+                            if (lineCount > 0) {
+                                val lastW = (groupLayout.getLineRight(lineCount - 1) - groupLayout.getLineLeft(lineCount - 1)).coerceAtLeast(0f)
+                                lastLineFillRatio = (lastW / textWrapWidthPx.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                            }
                             totalLines += lineCount
                         }
-                        return totalHeight to totalLines
+                        return Triple(totalHeight, totalLines, lastLineFillRatio)
                     }
 
-                    // Binary-search largest font size; prefer <= 15 lines on standard full pages to eliminate stub 16th lines & empty gaps
+                    // Binary-search largest font size; strictly cap <= 15 lines on standard pages and avoid 2-3 word orphan last lines.
                     val autoFittedBaseSp = remember(
                         pageNumber,
                         surahGroups,
@@ -4292,52 +4372,84 @@ internal fun MushafPageContent(
                         effectiveSurahBannerPx
                     ) {
                         if (availableWidthPx <= 0 || availableHeightPx <= 0) {
-                            (maxWidth.value * 0.056f).coerceIn(18f, 34f)
+                            (maxWidth.value * 0.058f).coerceIn(18f, 36f)
                         } else {
                             val stepSp = 0.25f
-                            val safeMaxHeightPx = (availableHeightPx - bottomSafetyCushionPx)
+                            val safeMaxHeightPx = (availableHeightPx - verticalCushionPx)
                                 .coerceAtLeast(availableHeightPx / 2)
+                            val isOpeningCeremonialPage = (pageNumber == 1 || pageNumber == 2)
+                            val maxAutoFitCapSp = if (isOpeningCeremonialPage) 26.5f else 44.0f
                             val isStandardSinglePage = surahGroups.size == 1 &&
                                 surahGroups.none { it.first.ayahNumber == 1 } &&
                                 verses.size >= 4
 
-                            fun searchMaxFont(minSp: Float, maxSp: Float, maxLinesCap: Int?): Float? {
+                            fun searchMaxFont(minSp: Float, maxSp: Float, maxLinesCap: Int?): Pair<Float, Triple<Int, Int, Float>>? {
                                 var lIdx = 0
                                 var hIdx = ((maxSp - minSp) / stepSp).toInt()
                                 var bestSp: Float? = null
+                                var bestMetrics: Triple<Int, Int, Float>? = null
                                 while (lIdx <= hIdx) {
                                     val midIdx = (lIdx + hIdx) / 2
                                     val candidate = minSp + midIdx * stepSp
-                                    val (measuredH, totalLines) = measurePageMetrics(candidate)
-                                    val fitsHeight = measuredH <= safeMaxHeightPx
-                                    val fitsLines = maxLinesCap == null || totalLines <= maxLinesCap
+                                    val metrics = measurePageMetrics(candidate)
+                                    val fitsHeight = metrics.first <= safeMaxHeightPx
+                                    val fitsLines = maxLinesCap == null || metrics.second <= maxLinesCap
                                     if (fitsHeight && fitsLines) {
                                         bestSp = candidate
+                                        bestMetrics = metrics
                                         lIdx = midIdx + 1
                                     } else {
                                         hIdx = midIdx - 1
                                     }
                                 }
-                                return bestSp
+                                return if (bestSp != null && bestMetrics != null) bestSp to bestMetrics else null
                             }
 
-                            val capped15Sp = if (isStandardSinglePage) {
-                                searchMaxFont(minSp = 14.0f, maxSp = 42.0f, maxLinesCap = 15)
+                            val capped15Match = if (isStandardSinglePage) {
+                                searchMaxFont(minSp = 12.0f, maxSp = maxAutoFitCapSp, maxLinesCap = 15)
                             } else {
                                 null
                             }
-                            capped15Sp ?: (searchMaxFont(minSp = 11.0f, maxSp = 42.0f, maxLinesCap = null) ?: 11.0f)
+
+                            val tuned15Sp = capped15Match?.let { (bestSp, bestMetrics) ->
+                                val (_, bestLines, bestFill) = bestMetrics
+                                if (bestLines == 15 && bestFill < 0.36f) {
+                                    var chosenSp = bestSp
+                                    var chosenFill = bestFill
+                                    for (stepDown in 1..6) {
+                                        val candSp = (bestSp - stepDown * stepSp).coerceAtLeast(12.0f)
+                                        val (cH, cLines, cFill) = measurePageMetrics(candSp)
+                                        if (cH <= safeMaxHeightPx && cLines <= 15) {
+                                            if (cLines == 15 && cFill >= 0.42f) {
+                                                chosenSp = candSp
+                                                break
+                                            } else if (cLines == 14 && cFill >= 0.72f && chosenFill < 0.42f) {
+                                                chosenSp = candSp
+                                                chosenFill = cFill
+                                            } else if (cLines == 15 && cFill > chosenFill + 0.14f) {
+                                                chosenSp = candSp
+                                                chosenFill = cFill
+                                            }
+                                        }
+                                    }
+                                    chosenSp
+                                } else {
+                                    bestSp
+                                }
+                            }
+
+                            tuned15Sp ?: (searchMaxFont(minSp = 9.0f, maxSp = maxAutoFitCapSp, maxLinesCap = null)?.first ?: 10.0f)
                         }
                     }
 
-                    // Apply user's font enlargement / reduction when explicitly adjusted
+                    // Apply user's manual enlargement / reduction only when explicitly adjusted
                     val isUserEnlarged = fontSliderOffsetSp > 0f
                     val fittedFontSp = remember(autoFittedBaseSp, fontSliderOffsetSp) {
                         if (fontSliderOffsetSp == 0f) {
                             autoFittedBaseSp
                         } else {
                             (((autoFittedBaseSp + fontSliderOffsetSp) * 2f).toInt() / 2f)
-                                .coerceIn(11.0f, 44.0f)
+                                .coerceIn(9.0f, 46.0f)
                         }
                     }
 
@@ -4348,6 +4460,12 @@ internal fun MushafPageContent(
                     }
 
                     val effectiveLineHeightSp = displayFontSp * lineHeightMultiplier
+                    val visualBoldStrokePx = remember(displayFontSp, density) {
+                        with(density) {
+                            (displayFontSp * 0.025f).coerceIn(0.50f, 0.78f).dp.toPx()
+                        }
+                    }
+                    val isOpeningCeremonialPage = (pageNumber == 1 || pageNumber == 2)
                     val inlineContentMap = remember(displayFontSp, isNightMode, currentRubInHizb, juzNumber) {
                         mushafInlineContent(
                             fontSizeSp = displayFontSp,
@@ -4356,15 +4474,20 @@ internal fun MushafPageContent(
                             juzNumber = juzNumber
                         )
                     }
+                    val strokePlaceholderInlineMap = remember(inlineContentMap) {
+                        inlineContentMap.mapValues { (_, content) ->
+                            InlineTextContent(content.placeholder) { _ -> }
+                        }
+                    }
 
                     val baseWrapStyle = remember(displayFontSp, effectiveLineHeightSp) {
                         TextStyle(
                             fontFamily = MushafQuranFontFamily,
-                            fontWeight = FontWeight.Normal,
+                            fontWeight = FontWeight.SemiBold,
                             fontSize = displayFontSp.sp,
                             lineHeight = effectiveLineHeightSp.sp,
                             fontFeatureSettings = QURAN_OPENTYPE_FONT_FEATURES,
-                            platformStyle = PlatformTextStyle(includeFontPadding = true),
+                            platformStyle = PlatformTextStyle(includeFontPadding = false),
                             lineHeightStyle = LineHeightStyle(
                                 alignment = LineHeightStyle.Alignment.Center,
                                 trim = LineHeightStyle.Trim.None
@@ -4375,6 +4498,7 @@ internal fun MushafPageContent(
                     }
 
                     val renderEntries = remember(
+                        pageNumber,
                         surahGroups,
                         textWrapWidthPx,
                         textColor,
@@ -4432,7 +4556,7 @@ internal fun MushafPageContent(
                                     MushafRenderEntry.QuranVerseLine(
                                         text = annotatedGroupText,
                                         groupVerses = groupVerses,
-                                        centerShortEnd = false
+                                        centerShortEnd = isOpeningCeremonialPage
                                     )
                                 )
                             } else {
@@ -4464,10 +4588,14 @@ internal fun MushafPageContent(
                                         val slicedLine = annotatedGroupText.subSequence(lStart, lEnd)
                                         val isLastLineOfGroup = (lineIdx == totalWrappedLines - 1)
                                         val naturalW = (wrappedLayout.getLineRight(lineIdx) - wrappedLayout.getLineLeft(lineIdx)).coerceAtLeast(0f)
-                                        val shouldJustifyLine = when {
-                                            !isLastLineOfGroup -> true
-                                            !endsSurah -> naturalW >= textWrapWidthPx * 0.40f
-                                            else -> naturalW >= textWrapWidthPx * 0.62f
+                                        val shouldJustifyLine = if (isOpeningCeremonialPage) {
+                                            false
+                                        } else {
+                                            when {
+                                                !isLastLineOfGroup -> true
+                                                !endsSurah -> naturalW >= textWrapWidthPx * 0.72f
+                                                else -> naturalW >= textWrapWidthPx * 0.76f
+                                            }
                                         }
                                         val (justifiedLine, measuredNatW) = buildJustifiedMushafLine(
                                             lineBase = slicedLine,
@@ -4479,8 +4607,10 @@ internal fun MushafPageContent(
                                             density = density,
                                             shouldJustify = shouldJustifyLine
                                         )
-                                        val centerShortEnd = isLastLineOfGroup && endsSurah && !shouldJustifyLine &&
-                                            measuredNatW < textWrapWidthPx * 0.45f
+                                        val centerShortEnd = isOpeningCeremonialPage || (
+                                            isLastLineOfGroup && endsSurah && !shouldJustifyLine &&
+                                                measuredNatW < textWrapWidthPx * 0.45f
+                                            )
                                         entries.add(
                                             MushafRenderEntry.QuranVerseLine(
                                                 text = justifiedLine,
@@ -4499,37 +4629,42 @@ internal fun MushafPageContent(
                         if (availableWidthPx > 0 && availableHeightPx > 0) {
                             measurePageMetrics(displayFontSp)
                         } else {
-                            0 to 0
+                            Triple(0, 0, 1f)
                         }
                     }
 
-                    val needsVerticalScroll = isUserEnlarged ||
+                    // Default mode: vertical scroll completely disabled (15-line fixed page).
+                    // Vertical scroll activates ONLY when the user manually enlarges font beyond viewport capacity.
+                    val needsVerticalScroll = isUserEnlarged &&
                         (availableHeightPx > 0 && displayMetrics.first > availableHeightPx)
 
-                    val useEvenFullPageDistribution = !needsVerticalScroll && (
-                        renderEntries.size >= 7 ||
+                    val useEvenFullPageDistribution = !needsVerticalScroll && !isOpeningCeremonialPage && (
+                        renderEntries.size >= 11 ||
                             surahGroups.size > 1 ||
-                            (availableHeightPx > 0 && displayMetrics.first >= availableHeightPx * 0.62f)
+                            (availableHeightPx > 0 && displayMetrics.first >= availableHeightPx * 0.65f)
                         )
                     val enlargedPageScrollState = rememberScrollState()
 
                     Box(modifier = Modifier.fillMaxSize()) {
                         Column(
                             modifier = Modifier
-                                .widthIn(max = if (isFullScreen) 820.dp else 736.dp)
+                                .widthIn(max = if (isFullScreen) 840.dp else 760.dp)
                                 .fillMaxSize()
                                 .then(
                                     if (needsVerticalScroll) {
                                         Modifier
                                             .verticalScroll(enlargedPageScrollState)
-                                            .padding(bottom = 22.dp)
+                                            .padding(top = topSafePadDp, bottom = 22.dp)
                                     } else {
-                                        Modifier.clipToBounds()
+                                        Modifier
+                                            .clipToBounds()
+                                            .padding(top = topSafePadDp, bottom = bottomSafePadDp)
                                     }
                                 ),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = when {
                                 needsVerticalScroll -> Arrangement.spacedBy(2.dp)
+                                isOpeningCeremonialPage -> Arrangement.spacedBy(10.dp, Alignment.CenterVertically)
                                 useEvenFullPageDistribution -> Arrangement.SpaceBetween
                                 else -> Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
                             }
@@ -4550,13 +4685,36 @@ internal fun MushafPageContent(
                                     }
 
                                     is MushafRenderEntry.BasmalahLine -> {
-                                        Text(
-                                            text = entry.text,
-                                            style = baseWrapStyle.copy(textAlign = TextAlign.Center),
+                                        val basmalahStyle = remember(baseWrapStyle) {
+                                            baseWrapStyle.copy(textAlign = TextAlign.Center)
+                                        }
+                                        val basmalahStrokeStyle = remember(basmalahStyle, visualBoldStrokePx) {
+                                            basmalahStyle.copy(
+                                                drawStyle = Stroke(
+                                                    width = visualBoldStrokePx,
+                                                    join = StrokeJoin.Round
+                                                )
+                                            )
+                                        }
+                                        val basmalahStrokeText = remember(entry.text) {
+                                            stripBackgroundsForStrokeOverlay(entry.text)
+                                        }
+                                        Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(horizontal = horizontalSafeInsetDp, vertical = 1.dp)
-                                        )
+                                        ) {
+                                            Text(
+                                                text = entry.text,
+                                                style = basmalahStyle,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            Text(
+                                                text = basmalahStrokeText,
+                                                style = basmalahStrokeStyle,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
                                     }
 
                                     is MushafRenderEntry.QuranVerseLine -> {
@@ -4566,110 +4724,138 @@ internal fun MushafPageContent(
                                         val currentOnVerseClicked by rememberUpdatedState(onVerseClicked)
                                         val currentOnVerseDoubleTapped by rememberUpdatedState(onVerseDoubleTapped)
                                         val currentOnWordLongPressed by rememberUpdatedState(onWordLongPressed)
-
-                                        Text(
-                                            text = entry.text,
-                                            inlineContent = inlineContentMap,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Visible,
-                                            onTextLayout = { lineLayoutResult = it },
-                                            style = baseWrapStyle.copy(
+                                        val lineStyle = remember(baseWrapStyle, entry.centerShortEnd) {
+                                            baseWrapStyle.copy(
                                                 textAlign = if (entry.centerShortEnd) TextAlign.Center else TextAlign.Right
-                                            ),
+                                            )
+                                        }
+                                        val strokeLineStyle = remember(lineStyle, visualBoldStrokePx) {
+                                            lineStyle.copy(
+                                                drawStyle = Stroke(
+                                                    width = visualBoldStrokePx,
+                                                    join = StrokeJoin.Round
+                                                )
+                                            )
+                                        }
+                                        val strokeOverlayText = remember(entry.text) {
+                                            stripBackgroundsForStrokeOverlay(entry.text)
+                                        }
+
+                                        Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(horizontal = horizontalSafeInsetDp)
-                                            .drawWithContent {
-                                                drawContent()
-                                                val layout = lineLayoutResult ?: return@drawWithContent
-                                                drawMushafWordOverlays(
-                                                    layout = layout,
-                                                    annotatedText = currentLineText,
-                                                    isNightMode = isNightMode,
-                                                    ribbonHeightFactor = 0.48f
-                                                )
-                                            }
-                                            .pointerInput(entry.groupVerses, entry.text) {
-                                                detectTapGestures(
-                                                    onTap = { tapOffset ->
-                                                        val layout = lineLayoutResult ?: return@detectTapGestures
-                                                        val activeText = currentLineText
-                                                        val charOffset = layout.getOffsetForPosition(tapOffset)
-                                                            .coerceIn(0, activeText.length)
-                                                        activeText.getStringAnnotations(
-                                                            tag = "AYAH_TAP",
-                                                            start = (charOffset - 1).coerceAtLeast(0),
-                                                            end = (charOffset + 1).coerceAtMost(activeText.length)
-                                                        ).firstOrNull()?.let { annotation ->
-                                                            val parts = annotation.item.split(":")
-                                                            val sNum = parts.getOrNull(0)?.toIntOrNull()
-                                                            val aNum = parts.getOrNull(1)?.toIntOrNull()
-                                                            val matched = currentLineVerses.find {
-                                                                it.surahNumber == sNum && it.ayahNumber == aNum
-                                                            }
-                                                            if (matched != null) {
-                                                                currentOnVerseClicked(matched)
-                                                            }
-                                                        }
-                                                    },
-                                                    onDoubleTap = { tapOffset ->
-                                                        val layout = lineLayoutResult ?: return@detectTapGestures
-                                                        val activeText = currentLineText
-                                                        val charOffset = layout.getOffsetForPosition(tapOffset)
-                                                            .coerceIn(0, activeText.length)
-                                                        activeText.getStringAnnotations(
-                                                            tag = "AYAH_TAP",
-                                                            start = (charOffset - 1).coerceAtLeast(0),
-                                                            end = (charOffset + 1).coerceAtMost(activeText.length)
-                                                        ).firstOrNull()?.let { annotation ->
-                                                            val parts = annotation.item.split(":")
-                                                            val sNum = parts.getOrNull(0)?.toIntOrNull()
-                                                            val aNum = parts.getOrNull(1)?.toIntOrNull()
-                                                            val matched = currentLineVerses.find {
-                                                                it.surahNumber == sNum && it.ayahNumber == aNum
-                                                            }
-                                                            if (matched != null) {
-                                                                currentOnVerseDoubleTapped(matched)
-                                                            }
-                                                        }
-                                                    },
-                                                    onLongPress = { longPressOffset ->
-                                                        val layout = lineLayoutResult ?: return@detectTapGestures
-                                                        val activeText = currentLineText
-                                                        val charOffset = layout.getOffsetForPosition(longPressOffset)
-                                                            .coerceIn(0, activeText.length)
-                                                        val minSearch = (charOffset - 2).coerceAtLeast(0)
-                                                        val maxSearch = (charOffset + 2).coerceAtMost(activeText.length)
-                                                        val wordAnnotation = activeText.getStringAnnotations(
-                                                            tag = "WORD_TAP",
-                                                            start = charOffset,
-                                                            end = charOffset
-                                                        ).firstOrNull() ?: activeText.getStringAnnotations(
-                                                            tag = "WORD_TAP",
-                                                            start = minSearch,
-                                                            end = maxSearch
-                                                        ).firstOrNull()
-
-                                                        if (wordAnnotation != null) {
-                                                            val segments = wordAnnotation.item.split("|", limit = 3)
-                                                            val keyParts = segments.getOrNull(0)?.split(":") ?: emptyList()
-                                                            val sNum = keyParts.getOrNull(0)?.toIntOrNull()
-                                                            val aNum = keyParts.getOrNull(1)?.toIntOrNull()
-                                                            val wIdx = keyParts.getOrNull(2)?.toIntOrNull()
-                                                            val totalW = segments.getOrNull(1)?.toIntOrNull() ?: 1
-                                                            val wText = segments.getOrNull(2).orEmpty()
-                                                            if (sNum != null && aNum != null && wIdx != null && wText.isNotBlank()) {
-                                                                currentOnWordLongPressed(sNum, aNum, wIdx, totalW, wText)
-                                                            }
-                                                        }
+                                        ) {
+                                            Text(
+                                                text = entry.text,
+                                                inlineContent = inlineContentMap,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Visible,
+                                                onTextLayout = { lineLayoutResult = it },
+                                                style = lineStyle,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .drawWithContent {
+                                                        drawContent()
+                                                        val layout = lineLayoutResult ?: return@drawWithContent
+                                                        drawMushafWordOverlays(
+                                                            layout = layout,
+                                                            annotatedText = currentLineText,
+                                                            isNightMode = isNightMode,
+                                                            ribbonHeightFactor = 0.36f
+                                                        )
                                                     }
-                                                )
-                                            }
-                                    )
+                                                    .pointerInput(entry.groupVerses, entry.text) {
+                                                        detectTapGestures(
+                                                            onTap = { tapOffset ->
+                                                                val layout = lineLayoutResult ?: return@detectTapGestures
+                                                                val activeText = currentLineText
+                                                                val charOffset = layout.getOffsetForPosition(tapOffset)
+                                                                    .coerceIn(0, activeText.length)
+                                                                activeText.getStringAnnotations(
+                                                                    tag = "AYAH_TAP",
+                                                                    start = (charOffset - 1).coerceAtLeast(0),
+                                                                    end = (charOffset + 1).coerceAtMost(activeText.length)
+                                                                ).firstOrNull()?.let { annotation ->
+                                                                    val parts = annotation.item.split(":")
+                                                                    val sNum = parts.getOrNull(0)?.toIntOrNull()
+                                                                    val aNum = parts.getOrNull(1)?.toIntOrNull()
+                                                                    val matched = currentLineVerses.find {
+                                                                        it.surahNumber == sNum && it.ayahNumber == aNum
+                                                                    }
+                                                                    if (matched != null) {
+                                                                        currentOnVerseClicked(matched)
+                                                                    }
+                                                                }
+                                                            },
+                                                            onDoubleTap = { tapOffset ->
+                                                                val layout = lineLayoutResult ?: return@detectTapGestures
+                                                                val activeText = currentLineText
+                                                                val charOffset = layout.getOffsetForPosition(tapOffset)
+                                                                    .coerceIn(0, activeText.length)
+                                                                activeText.getStringAnnotations(
+                                                                    tag = "AYAH_TAP",
+                                                                    start = (charOffset - 1).coerceAtLeast(0),
+                                                                    end = (charOffset + 1).coerceAtMost(activeText.length)
+                                                                ).firstOrNull()?.let { annotation ->
+                                                                    val parts = annotation.item.split(":")
+                                                                    val sNum = parts.getOrNull(0)?.toIntOrNull()
+                                                                    val aNum = parts.getOrNull(1)?.toIntOrNull()
+                                                                    val matched = currentLineVerses.find {
+                                                                        it.surahNumber == sNum && it.ayahNumber == aNum
+                                                                    }
+                                                                    if (matched != null) {
+                                                                        currentOnVerseDoubleTapped(matched)
+                                                                    }
+                                                                }
+                                                            },
+                                                            onLongPress = { longPressOffset ->
+                                                                val layout = lineLayoutResult ?: return@detectTapGestures
+                                                                val activeText = currentLineText
+                                                                val charOffset = layout.getOffsetForPosition(longPressOffset)
+                                                                    .coerceIn(0, activeText.length)
+                                                                val minSearch = (charOffset - 2).coerceAtLeast(0)
+                                                                val maxSearch = (charOffset + 2).coerceAtMost(activeText.length)
+                                                                val wordAnnotation = activeText.getStringAnnotations(
+                                                                    tag = "WORD_TAP",
+                                                                    start = charOffset,
+                                                                    end = charOffset
+                                                                ).firstOrNull() ?: activeText.getStringAnnotations(
+                                                                    tag = "WORD_TAP",
+                                                                    start = minSearch,
+                                                                    end = maxSearch
+                                                                ).firstOrNull()
+
+                                                                if (wordAnnotation != null) {
+                                                                    val segments = wordAnnotation.item.split("|", limit = 3)
+                                                                    val keyParts = segments.getOrNull(0)?.split(":") ?: emptyList()
+                                                                    val sNum = keyParts.getOrNull(0)?.toIntOrNull()
+                                                                    val aNum = keyParts.getOrNull(1)?.toIntOrNull()
+                                                                    val wIdx = keyParts.getOrNull(2)?.toIntOrNull()
+                                                                    val totalW = segments.getOrNull(1)?.toIntOrNull() ?: 1
+                                                                    val wText = segments.getOrNull(2).orEmpty()
+                                                                    if (sNum != null && aNum != null && wIdx != null && wText.isNotBlank()) {
+                                                                        currentOnWordLongPressed(sNum, aNum, wIdx, totalW, wText)
+                                                                    }
+                                                                }
+                                                            }
+                                                        )
+                                                    }
+                                            )
+                                            Text(
+                                                text = strokeOverlayText,
+                                                inlineContent = strokePlaceholderInlineMap,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Visible,
+                                                style = strokeLineStyle,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                    }
                                 }
                             }
-                        }
                         }
 
                         if (needsVerticalScroll && enlargedPageScrollState.canScrollForward) {
@@ -4992,14 +5178,14 @@ internal fun MushafPageContent(
                 }
             }
 
-            Spacer(modifier = Modifier.height(if (isFullScreen) 1.dp else 2.dp))
+            Spacer(modifier = Modifier.height(if (isFullScreen) 0.5.dp else 1.dp))
 
-            // 3. Pinned Ornamental Mushaf Bottom Page Number Medallion + Quick Page-Flip Arrows
-            val footerBtnMinHeight = if (isFullScreen) 36.dp else 44.dp
+            // 3. Compact Pinned Ornamental Mushaf Bottom Page Number Medallion + Quick Page-Flip Arrows
+            val footerBtnMinHeight = if (isFullScreen) 30.dp else 36.dp
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 1.dp),
+                    .padding(top = 0.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -5014,7 +5200,7 @@ internal fun MushafPageContent(
                         .clickable(enabled = pageNumber > 1) { onPreviousPage() }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = if (isFullScreen) 10.dp else 12.dp, vertical = if (isFullScreen) 4.dp else 6.dp),
+                        modifier = Modifier.padding(horizontal = if (isFullScreen) 9.dp else 11.dp, vertical = if (isFullScreen) 2.dp else 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center
                     ) {
@@ -5022,13 +5208,13 @@ internal fun MushafPageContent(
                             imageVector = Icons.Default.NavigateNext,
                             contentDescription = "الصفحة السابقة",
                             tint = if (pageNumber > 1) GoldAccent else GoldAccent.copy(alpha = 0.35f),
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Text(
                             text = "السابقة",
                             fontFamily = AmiriFontFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
+                            fontSize = 11.5.sp,
                             color = if (isNightMode) GoldAccent else Color(0xFF1A1A1A)
                         )
                     }
@@ -5038,18 +5224,18 @@ internal fun MushafPageContent(
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = if (isNightMode) Color(0xFF162A3F) else Color(0xFFFAFBFD),
-                    border = BorderStroke(1.2.dp, GoldAccent),
+                    border = BorderStroke(1.1.dp, GoldAccent),
                     modifier = Modifier.defaultMinSize(minHeight = footerBtnMinHeight)
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(horizontal = if (isFullScreen) 14.dp else 16.dp, vertical = if (isFullScreen) 4.dp else 6.dp)
+                        modifier = Modifier.padding(horizontal = if (isFullScreen) 12.dp else 14.dp, vertical = if (isFullScreen) 2.dp else 3.dp)
                     ) {
                         Text(
                             text = "━━ ۞ ﴿ $westernPageNumber ﴾ ۞ ━━",
                             fontFamily = AmiriFontFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp,
+                            fontSize = 12.sp,
                             color = if (isNightMode) GoldAccent else Color(0xFF1A1A1A)
                         )
                     }
@@ -5066,7 +5252,7 @@ internal fun MushafPageContent(
                         .clickable(enabled = pageNumber < 604) { onNextPage() }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = if (isFullScreen) 10.dp else 12.dp, vertical = if (isFullScreen) 4.dp else 6.dp),
+                        modifier = Modifier.padding(horizontal = if (isFullScreen) 9.dp else 11.dp, vertical = if (isFullScreen) 2.dp else 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center
                     ) {
@@ -5074,14 +5260,14 @@ internal fun MushafPageContent(
                             text = "التالية",
                             fontFamily = AmiriFontFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
+                            fontSize = 11.5.sp,
                             color = if (isNightMode) GoldAccent else Color(0xFF1A1A1A)
                         )
                         Icon(
                             imageVector = Icons.Default.NavigateBefore,
                             contentDescription = "الصفحة التالية",
                             tint = if (pageNumber < 604) GoldAccent else GoldAccent.copy(alpha = 0.35f),
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
@@ -5115,122 +5301,6 @@ private fun rubFractionAccentColor(rubInHizb: Int, isNightMode: Boolean): Color 
     3 -> if (isNightMode) Color(0xFFFBBF24) else Color(0xFFB45309) // نصف الحزب
     4 -> if (isNightMode) Color(0xFFC084FC) else Color(0xFF6D28D9) // ثلاثة أرباع الحزب
     else -> if (isNightMode) GoldAccent else Color(0xFF0F5257)
-}
-
-@Composable
-private fun JuzMilestoneBanner(
-    juzEndVerses: List<OfflineVerse>,
-    juzStartVerses: List<OfflineVerse>,
-    isNightMode: Boolean
-) {
-    val emeraldAccent = if (isNightMode) Color(0xFF34D399) else Color(0xFF067A4F)
-    val goldText = if (isNightMode) Color(0xFFF5D06B) else Color(0xFF9A6700)
-    val bannerText = remember(juzEndVerses, juzStartVerses) {
-        val parts = mutableListOf<String>()
-        juzEndVerses.forEach { v ->
-            parts.add("✦ انتهاء الجزء ${toArabicIndicDigits(v.juz)} بحمد الله ✦")
-        }
-        juzStartVerses.forEach { v ->
-            parts.add("بداية الجزء ${toArabicIndicDigits(v.juz)} (الحزب ${toArabicIndicDigits(v.hizb)})")
-        }
-        parts.joinToString("  •  ")
-    }
-
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("juz_milestone_banner"),
-        shape = RoundedCornerShape(12.dp),
-        color = if (isNightMode) emeraldAccent.copy(alpha = 0.18f) else emeraldAccent.copy(alpha = 0.11f),
-        border = BorderStroke(1.5.dp, GoldAccent)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            RubAlHizbStarIcon(
-                isNightMode = isNightMode,
-                accentColor = emeraldAccent,
-                modifier = Modifier.size(24.dp)
-            )
-            Text(
-                text = bannerText,
-                fontFamily = AmiriFontFamily,
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 13.5.sp,
-                color = goldText,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 6.dp)
-            )
-            RubAlHizbStarIcon(
-                isNightMode = isNightMode,
-                accentColor = emeraldAccent,
-                modifier = Modifier.size(24.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun RubAlHizbMilestoneBanner(
-    rubStartVerses: List<OfflineVerse>,
-    isNightMode: Boolean
-) {
-    val primary = rubStartVerses.first()
-    val accent = rubFractionAccentColor(primary.rubInHizb, isNightMode)
-    val bannerText = remember(rubStartVerses) {
-        rubStartVerses.joinToString("  |  ") { v ->
-            "${rubFractionLabel(v.rubInHizb, v.hizb)} (آية ${toArabicIndicDigits(v.ayahNumber)})"
-        }
-    }
-
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("rub_al_hizb_banner"),
-        shape = RoundedCornerShape(10.dp),
-        color = if (isNightMode) accent.copy(alpha = 0.16f) else accent.copy(alpha = 0.09f),
-        border = BorderStroke(1.4.dp, accent.copy(alpha = 0.85f))
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            RubAlHizbStarIcon(
-                isNightMode = isNightMode,
-                accentColor = accent,
-                modifier = Modifier.size(24.dp)
-            )
-            Text(
-                text = bannerText,
-                fontFamily = AmiriFontFamily,
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 14.sp,
-                color = accent,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 6.dp)
-            )
-            RubAlHizbStarIcon(
-                isNightMode = isNightMode,
-                accentColor = accent,
-                modifier = Modifier.size(24.dp)
-            )
-        }
-    }
 }
 
 private fun DrawScope.drawRubAlHizbStarOnCanvas(
