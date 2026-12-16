@@ -2258,7 +2258,10 @@ fun QuranReaderScreen(
                                         query = searchQuery,
                                         exactWholeWordOnly = exactWholeWordOnly
                                     )
-                                    val tokens = v.textAr.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                                    val tokens = OfflineQuranDatabase.normalizeUthmaniTextForKfgqpcFont(v.textAr)
+                                        .trim()
+                                        .split(Regex("\\s+"))
+                                        .filter { it.isNotEmpty() }
                                     buildAnnotatedString {
                                         tokens.forEachIndexed { idx, token ->
                                             if (idx > 0) append(" ")
@@ -3194,7 +3197,9 @@ private val REPEATED_WHITESPACE_REGEX = Regex("\\s+")
  * Collapses any repeated whitespace in the source ayah string to a single standard space (' ').
  */
 private fun collapseRepeatedSpaces(rawText: String): String {
-    return rawText.trim().replace(REPEATED_WHITESPACE_REGEX, " ")
+    return OfflineQuranDatabase.normalizeUthmaniTextForKfgqpcFont(rawText)
+        .trim()
+        .replace(REPEATED_WHITESPACE_REGEX, " ")
 }
 
 /**
@@ -3303,9 +3308,9 @@ internal fun buildMushafGroupAnnotatedText(
             )
 
             val ayahOrnamentColor = when {
+                isNightMode -> Color.White
                 isBookmarked -> EmeraldGreen
                 isMemorized -> GoldAccent
-                isNightMode -> GoldAccent
                 else -> Color(0xFF8A5D00)
             }
 
@@ -3641,13 +3646,16 @@ private fun buildJustifiedMushafLine(
     }
     val stretchIndices = if (wordSpaceIndices.isNotEmpty()) wordSpaceIndices else spaceIndices
 
-    val maxExtraPerSpacePx = with(density) { (singleLineStyle.fontSize.toPx() * 0.62f).coerceAtLeast(3f) }
+    val maxExtraPerSpacePx = with(density) {
+        val multiplier = if (stretchIndices.size <= 5) 1.65f else 1.30f
+        (singleLineStyle.fontSize.toPx() * multiplier).coerceAtLeast(4f)
+    }
     val cappedTargetWidthPx = minOf(
         targetWidthPx,
         naturalWidth + stretchIndices.size * maxExtraPerSpacePx
     )
     val deficitPx = cappedTargetWidthPx - naturalWidth
-    if (!shouldJustify || stretchIndices.isEmpty() || naturalWidth < targetWidthPx * 0.56f || deficitPx <= 1.5f) {
+    if (!shouldJustify || stretchIndices.isEmpty() || naturalWidth < targetWidthPx * 0.48f || deficitPx <= 1.5f) {
         return lineBase to naturalWidth
     }
 
@@ -3790,8 +3798,8 @@ internal fun MushafPageContent(
 
     val divineNameColor = if (isNightMode) Color(0xFFFF5A6E) else Color(0xFFC41E3A)
     val waqfMarkColor = if (isNightMode) Color(0xFF2DD4BF) else Color(0xFF047857)
-    // Darker verse number color (#6B4E00) in light mode, warm gold in dark mode
-    val verseNumberInnerColor = if (isNightMode) Color(0xFFFFE082) else Color(0xFF6B4E00)
+    // Crisp white verse number in night mode, darker gold (#6B4E00) in light mode
+    val verseNumberInnerColor = if (isNightMode) Color.White else Color(0xFF6B4E00)
 
     val topBarMilestoneInfo = remember(juzEndVersesOnPage, juzStartVersesOnPage, rubStartVersesOnPage, isNightMode) {
         when {
@@ -4382,6 +4390,12 @@ internal fun MushafPageContent(
                             val isStandardSinglePage = surahGroups.size == 1 &&
                                 surahGroups.none { it.first.ayahNumber == 1 } &&
                                 verses.size >= 4
+                            val lastGroupVerses = surahGroups.lastOrNull()?.second
+                            val lastVerseOnPage = lastGroupVerses?.lastOrNull()
+                            val lastSurahTotalAyahs = lastVerseOnPage?.let {
+                                QuranDataHelper.getSurahByNumber(it.surahNumber)?.totalAyahs
+                            } ?: Int.MAX_VALUE
+                            val pageEndsSurah = lastVerseOnPage != null && lastVerseOnPage.ayahNumber >= lastSurahTotalAyahs
 
                             fun searchMaxFont(minSp: Float, maxSp: Float, maxLinesCap: Int?): Pair<Float, Triple<Int, Int, Float>>? {
                                 var lIdx = 0
@@ -4413,20 +4427,52 @@ internal fun MushafPageContent(
 
                             val tuned15Sp = capped15Match?.let { (bestSp, bestMetrics) ->
                                 val (_, bestLines, bestFill) = bestMetrics
-                                if (bestLines == 15 && bestFill < 0.36f) {
-                                    var chosenSp = bestSp
-                                    var chosenFill = bestFill
-                                    for (stepDown in 1..6) {
+                                if (!pageEndsSurah && bestFill < 0.78f) {
+                                    var best15GoodSp: Float? = null
+                                    var best14GoodSp: Float? = null
+                                    var highestFillSp = bestSp
+                                    var highestFill = bestFill
+                                    var highestFillLines = bestLines
+
+                                    for (stepDown in 1..12) {
                                         val candSp = (bestSp - stepDown * stepSp).coerceAtLeast(12.0f)
                                         val (cH, cLines, cFill) = measurePageMetrics(candSp)
                                         if (cH <= safeMaxHeightPx && cLines <= 15) {
-                                            if (cLines == 15 && cFill >= 0.42f) {
+                                            if (cLines == 15 && cFill >= 0.76f && best15GoodSp == null) {
+                                                best15GoodSp = candSp
+                                                break
+                                            }
+                                            if (cLines == 14 && cFill >= 0.80f && best14GoodSp == null) {
+                                                best14GoodSp = candSp
+                                            }
+                                            if (cLines in 14..15) {
+                                                val betterFill = cFill > highestFill + 0.04f ||
+                                                    (cLines == 15 && highestFillLines != 15 && cFill >= highestFill - 0.04f)
+                                                if (betterFill) {
+                                                    highestFill = cFill
+                                                    highestFillSp = candSp
+                                                    highestFillLines = cLines
+                                                }
+                                            }
+                                        }
+                                    }
+                                    when {
+                                        best15GoodSp != null -> best15GoodSp
+                                        best14GoodSp != null && bestFill < 0.70f -> best14GoodSp
+                                        highestFill >= bestFill + 0.08f -> highestFillSp
+                                        else -> bestSp
+                                    }
+                                } else if (pageEndsSurah && bestLines == 15 && bestFill < 0.36f) {
+                                    var chosenSp = bestSp
+                                    var chosenFill = bestFill
+                                    for (stepDown in 1..8) {
+                                        val candSp = (bestSp - stepDown * stepSp).coerceAtLeast(12.0f)
+                                        val (cH, cLines, cFill) = measurePageMetrics(candSp)
+                                        if (cH <= safeMaxHeightPx && cLines <= 15) {
+                                            if (cLines == 15 && cFill >= 0.48f) {
                                                 chosenSp = candSp
                                                 break
-                                            } else if (cLines == 14 && cFill >= 0.72f && chosenFill < 0.42f) {
-                                                chosenSp = candSp
-                                                chosenFill = cFill
-                                            } else if (cLines == 15 && cFill > chosenFill + 0.14f) {
+                                            } else if (cLines in 14..15 && cFill > chosenFill + 0.12f) {
                                                 chosenSp = candSp
                                                 chosenFill = cFill
                                             }
@@ -4438,7 +4484,38 @@ internal fun MushafPageContent(
                                 }
                             }
 
-                            tuned15Sp ?: (searchMaxFont(minSp = 9.0f, maxSp = maxAutoFitCapSp, maxLinesCap = null)?.first ?: 10.0f)
+                            val fallbackMatch = if (tuned15Sp == null) {
+                                searchMaxFont(minSp = 9.0f, maxSp = maxAutoFitCapSp, maxLinesCap = null)
+                            } else {
+                                null
+                            }
+
+                            val tunedFallbackSp = fallbackMatch?.let { (bestSp, bestMetrics) ->
+                                val (_, bestLines, bestFill) = bestMetrics
+                                if (!isOpeningCeremonialPage && !pageEndsSurah && bestLines >= 6 && bestFill < 0.76f) {
+                                    var chosenSp = bestSp
+                                    var chosenFill = bestFill
+                                    for (stepDown in 1..10) {
+                                        val candSp = (bestSp - stepDown * stepSp).coerceAtLeast(10.0f)
+                                        val (cH, cLines, cFill) = measurePageMetrics(candSp)
+                                        if (cH <= safeMaxHeightPx && cLines >= (bestLines - 1).coerceAtLeast(1)) {
+                                            if (cFill >= 0.76f) {
+                                                chosenSp = candSp
+                                                break
+                                            }
+                                            if (cFill > chosenFill + 0.10f) {
+                                                chosenSp = candSp
+                                                chosenFill = cFill
+                                            }
+                                        }
+                                    }
+                                    chosenSp
+                                } else {
+                                    bestSp
+                                }
+                            }
+
+                            tuned15Sp ?: (tunedFallbackSp ?: 10.0f)
                         }
                     }
 
@@ -4593,8 +4670,8 @@ internal fun MushafPageContent(
                                         } else {
                                             when {
                                                 !isLastLineOfGroup -> true
-                                                !endsSurah -> naturalW >= textWrapWidthPx * 0.72f
-                                                else -> naturalW >= textWrapWidthPx * 0.76f
+                                                !endsSurah -> naturalW >= textWrapWidthPx * 0.50f
+                                                else -> naturalW >= textWrapWidthPx * 0.62f
                                             }
                                         }
                                         val (justifiedLine, measuredNatW) = buildJustifiedMushafLine(
@@ -5041,7 +5118,11 @@ internal fun MushafPageContent(
                                             endsJuz = v.endsJuz,
                                             juzNumber = v.juz
                                         )
-                                        val markerColor = if (isBookmarked) EmeraldGreen else if (isNightMode) GoldAccent else Color(0xFFB07D12)
+                                        val markerColor = when {
+                                            isNightMode -> Color.White
+                                            isBookmarked -> EmeraldGreen
+                                            else -> Color(0xFFB07D12)
+                                        }
                                         withStyle(SpanStyle(color = markerColor)) {
                                             append(" ")
                                         }

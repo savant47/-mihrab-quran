@@ -253,4 +253,64 @@ class ExampleUnitTest {
     assertEquals(0, com.example.update.GitHubAppUpdateManager.compareVersionNames("v1.0.24", "1.0.24"))
     assertTrue(com.example.update.GitHubAppUpdateManager.compareVersionNames("1.0.23", "1.0.24") < 0)
   }
+
+  @Test
+  fun verifyUthmaniFontNormalizationFixesDottedCircleAndNonJoiningTatweel() {
+    val hud41 = com.example.data.OfflineQuranDatabase.normalizeUthmaniTextForKfgqpcFont("مَجۡرٜىٰهَا")
+    assertFalse("U+065C dotted circle must be replaced", hud41.contains('\u065C'))
+    assertTrue("U+06EA imalah diamond must be used", hud41.contains('\u06EA'))
+
+    val hud114 = com.example.data.OfflineQuranDatabase.normalizeUthmaniTextForKfgqpcFont("لِلذَّـٰكِرِينَ")
+    assertFalse("Disconnected tatweel after ذ must be stripped", hud114.contains('\u0640'))
+    assertEquals("لِلذَّٰكِرِينَ", hud114)
+
+    val yusuf20 = com.example.data.OfflineQuranDatabase.normalizeUthmaniTextForKfgqpcFont("ٱلزَّـٰهِدِينَ")
+    assertFalse("Disconnected tatweel after ز must be stripped", yusuf20.contains('\u0640'))
+    assertEquals("ٱلزَّٰهِدِينَ", yusuf20)
+
+    val israeel = com.example.data.OfflineQuranDatabase.normalizeUthmaniTextForKfgqpcFont("إِسۡرَـٰٓءِيلَ")
+    assertFalse("Disconnected tatweel after ر must be stripped", israeel.contains('\u0640'))
+
+    // Joined medial tatweel carriers after connecting letters must stay intact
+    val ulaika = com.example.data.OfflineQuranDatabase.normalizeUthmaniTextForKfgqpcFont("أُوْلَـٰٓئِكَ")
+    assertTrue("Joined tatweel after ل must be preserved", ulaika.contains('\u0640'))
+    val yaAdam = com.example.data.OfflineQuranDatabase.normalizeUthmaniTextForKfgqpcFont("يَـٰٓـَٔادَمُ")
+    assertEquals(2, yaAdam.count { it == '\u0640' })
+  }
+
+  @Test
+  fun verifyNightModeAyahNumbersAreWhite() {
+    val verse = OfflineVerse(
+      surahNumber = 11,
+      surahNameAr = "هود",
+      surahNameEn = "Hud",
+      revelationPlaceAr = "مكية",
+      ayahNumber = 12,
+      textAr = "فَلَعَلَّكَ تَارِكُۢ بَعۡضَ مَا يُوحَىٰٓ إِلَيۡكَ",
+      textEn = "",
+      tafsirMuyassar = "",
+      juz = 12,
+      page = 222,
+      isSajda = false,
+      normalizedTextAr = "فلعلك تارك بعض ما يوحى اليك"
+    )
+    val annotated = buildMushafGroupAnnotatedText(
+      groupVerses = listOf(verse),
+      fontSizeSp = 22f,
+      textColor = Color.White,
+      divineNameColor = Color(0xFFFF5A6E),
+      waqfMarkColor = Color(0xFF2DD4BF),
+      isNightMode = true,
+      bookmarkedSurah = "هود",
+      bookmarkedAyah = 12,
+      includeInteractiveAnnotations = true
+    )
+    val rosetteChar = mushafAyahRosetteGlyph(12)
+    val rosetteIdx = annotated.text.indexOf(rosetteChar)
+    assertTrue(rosetteIdx >= 0)
+    val whiteSpans = annotated.spanStyles.filter {
+      it.start <= rosetteIdx && it.end > rosetteIdx && it.item.color == Color.White
+    }
+    assertTrue("Night mode ayah rosette number must render in Color.White", whiteSpans.isNotEmpty())
+  }
 }

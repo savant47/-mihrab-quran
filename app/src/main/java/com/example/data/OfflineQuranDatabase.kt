@@ -84,6 +84,72 @@ object OfflineQuranDatabase {
         return QuranTextMatcher.normalizeArabic(preNormalized)
     }
 
+    private fun isArabicDiacriticOrUthmaniMark(ch: Char): Boolean {
+        return ch in '\u064B'..'\u065F' || ch == '\u0670' || ch in '\u06D6'..'\u06ED'
+    }
+
+    private fun isNonLeftJoiningArabicLetter(ch: Char): Boolean {
+        return when (ch) {
+            '\u0621', // ء Hamza
+            '\u0622', // آ Alef with Madda
+            '\u0623', // أ Alef with Hamza Above
+            '\u0624', // ؤ Waw with Hamza Above
+            '\u0625', // إ Alef with Hamza Below
+            '\u0627', // ا Alef
+            '\u0629', // ة Teh Marbuta
+            '\u062F', // د Dal
+            '\u0630', // ذ Thal
+            '\u0631', // ر Reh
+            '\u0632', // ز Zain
+            '\u0648', // و Waw
+            '\u0649', // ى Alef Maksura
+            '\u0671', // ٱ Alef Wasla
+            '\u06E5' -> true // ۥ Small Waw
+            else -> false
+        }
+    }
+
+    /**
+     * Normalizes Uthmani Unicode sequences for clean glyph shaping in `kfgqpc_uthmanic_hafs.ttf`:
+     * 1. Replaces U+065C (dotted-circle fallback in KFGQPC font, e.g. Hud 11:41 مَجۡرٜىٰهَا) with U+06EA (real Imalah mark).
+     * 2. Strips disconnected U+0640 (Tatweel) after non-left-joining Arabic letters (e.g. ذ/ز/ر/د/و/ء in
+     *    لِلذَّـٰكِرِينَ, ٱلزَّـٰهِدِينَ, إِسۡرَـٰٓءِيلَ, جَزَـٰٓؤُاْ, قَوَّـٰمُونَ) while keeping true joined medial carriers.
+     */
+    fun normalizeUthmaniTextForKfgqpcFont(rawText: String): String {
+        if (rawText.isEmpty()) return rawText
+        val sb = StringBuilder(rawText.length)
+        var lastBaseChar: Char? = null
+        for (i in 0 until rawText.length) {
+            val ch = rawText[i]
+            when {
+                ch == '\u065C' -> {
+                    sb.append('\u06EA')
+                }
+                ch == '\u0640' -> {
+                    val base = lastBaseChar
+                    if (base != null && isNonLeftJoiningArabicLetter(base)) {
+                        // Drop disconnected Tatweel after non-left-joining base letter
+                    } else {
+                        sb.append(ch)
+                        lastBaseChar = ch
+                    }
+                }
+                isArabicDiacriticOrUthmaniMark(ch) -> {
+                    sb.append(ch)
+                }
+                ch.isWhitespace() -> {
+                    sb.append(ch)
+                    lastBaseChar = null
+                }
+                else -> {
+                    sb.append(ch)
+                    lastBaseChar = ch
+                }
+            }
+        }
+        return sb.toString()
+    }
+
     private fun toSearchSkeletonLine(canonicalText: String): String {
         if (canonicalText.isEmpty()) return ""
         return canonicalText
@@ -140,7 +206,7 @@ object OfflineQuranDatabase {
                     for (j in 0 until vArr.length()) {
                         val vObj = vArr.getJSONObject(j)
                         val vNum = vObj.getInt("n")
-                        val arText = vObj.getString("ar")
+                        val arText = normalizeUthmaniTextForKfgqpcFont(vObj.getString("ar"))
                         val enText = vObj.optString("en", "")
                         val tafsir = vObj.optString("tf", "")
                         val juz = vObj.optInt("j", 1)
