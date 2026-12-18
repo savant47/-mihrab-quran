@@ -4969,7 +4969,6 @@ internal fun MushafPageContent(
             }
         }
     }
-}
 
 private fun rubFractionShortLabel(rubInHizb: Int): String = when (rubInHizb) {
     1 -> "بداية الحزب"
