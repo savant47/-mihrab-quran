@@ -2413,7 +2413,7 @@ fun QuranReaderScreen(
                                                 color = Color(0xFF9A6F0B)
                                             )
                                         ) {
-                                            append("\u202F﴿${toArabicIndicDigits(v.ayahNumber)}﴾")
+                                            append("\u00A0\u06DD${toArabicIndicDigits(v.ayahNumber)}")
                                         }
                                     }
                                 }
