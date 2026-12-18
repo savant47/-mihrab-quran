@@ -18,6 +18,8 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -64,17 +66,58 @@ jobs:
             -noprompt
           touch .env
 
+      - name: Compute Strict +1 Release Version
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git fetch --tags --force
+          LATEST_TAG_NUM=$(git tag -l 'v1.0.*' \
+            | sed -n 's/^v1\.0\.\([0-9][0-9]*\)$/\1/p' \
+            | sort -n \
+            | tail -n 1)
+
+          LATEST_RELEASE_TAG=$(curl -sSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/releases/latest" \
+            | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+          RELEASE_NUM=$(printf '%s\n' "$LATEST_RELEASE_TAG" | sed -n 's/^v1\.0\.\([0-9][0-9]*\)$/\1/p')
+
+          if [ -z "$LATEST_TAG_NUM" ]; then LATEST_TAG_NUM=0; fi
+          if [ -z "$RELEASE_NUM" ]; then RELEASE_NUM=0; fi
+          if [ "$RELEASE_NUM" -gt "$LATEST_TAG_NUM" ]; then
+            LATEST_TAG_NUM="$RELEASE_NUM"
+          fi
+
+          NEXT_NUM=$((LATEST_TAG_NUM + 1))
+          while git rev-parse -q --verify "refs/tags/v1.0.${NEXT_NUM}" >/dev/null 2>&1; do
+            NEXT_NUM=$((NEXT_NUM + 1))
+          done
+
+          VERSION_CODE=$((1000 + NEXT_NUM))
+          VERSION_NAME="1.0.${NEXT_NUM}"
+          echo "next_num=${NEXT_NUM}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Computed strict +1 release version: v${VERSION_NAME} (versionCode=${VERSION_CODE}, previous=v1.0.${LATEST_TAG_NUM})"
+
       - name: Build Signed Release APK
         env:
-          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: android
           KEY_PASSWORD: android
         run: |
           if [ -f gradlew ]; then
-            ./gradlew assembleRelease --no-daemon --stacktrace
+            ./gradlew assembleRelease \
+              -PVERSION_CODE="${{ steps.version.outputs.version_code }}" \
+              -PVERSION_NAME="${{ steps.version.outputs.version_name }}" \
+              --no-daemon --stacktrace
           else
-            gradle assembleRelease --no-daemon --stacktrace
+            gradle assembleRelease \
+              -PVERSION_CODE="${{ steps.version.outputs.version_code }}" \
+              -PVERSION_NAME="${{ steps.version.outputs.version_name }}" \
+              --no-daemon --stacktrace
           fi
           RELEASE_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
           if [ -z "$RELEASE_APK" ]; then
@@ -82,37 +125,37 @@ jobs:
             exit 1
           fi
           cp "$RELEASE_APK" "Mihrabi-latest.apk"
-          cp "$RELEASE_APK" "Mihrabi-release-v1.0.${{ github.run_number }}.apk"
+          cp "$RELEASE_APK" "Mihrabi-release-v${{ steps.version.outputs.version_name }}.apk"
 
       - name: Generate Release Metadata JSON
         run: |
           cat <<EOF > version.json
           {
-            "versionCode": $((1000 + ${{ github.run_number }})),
-            "versionName": "1.0.${{ github.run_number }}",
+            "versionCode": ${{ steps.version.outputs.version_code }},
+            "versionName": "${{ steps.version.outputs.version_name }}",
             "buildType": "release",
             "commitSha": "${{ github.sha }}",
             "repository": "${{ github.repository }}",
             "apkFileName": "Mihrabi-latest.apk",
-            "versionedApkFileName": "Mihrabi-release-v1.0.${{ github.run_number }}.apk"
+            "versionedApkFileName": "Mihrabi-release-v${{ steps.version.outputs.version_name }}.apk"
           }
           EOF
 
       - name: Publish Signed Release APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: "إصدار تطبيق محرابي (Release) v1.0.${{ github.run_number }}"
+          tag_name: v${{ steps.version.outputs.version_name }}
+          name: "إصدار تطبيق محرابي (Release) v${{ steps.version.outputs.version_name }}"
           body: |
-            ### 🕌 إصدار رسمي لتطبيق محرابي (Release APK) - الإصدار `v1.0.${{ github.run_number }}`
+            ### 🕌 إصدار رسمي لتطبيق محرابي (Release APK) - الإصدار `v${{ steps.version.outputs.version_name }}`
             - **نوع النسخة:** نسخة Release موقعة وجاهزة للتثبيت والتحديث المباشر (`assembleRelease`).
-            - **التحميل المباشر:** قم بتحميل ملف `Mihrabi-latest.apk` أو `Mihrabi-release-v1.0.${{ github.run_number }}.apk` من قسم **Assets** أدناه.
+            - **التحميل المباشر:** قم بتحميل ملف `Mihrabi-latest.apk` أو `Mihrabi-release-v${{ steps.version.outputs.version_name }}.apk` من قسم **Assets** أدناه.
           draft: false
           prerelease: false
           make_latest: "true"
           files: |
             Mihrabi-latest.apk
-            Mihrabi-release-v1.0.${{ github.run_number }}.apk
+            Mihrabi-release-v${{ steps.version.outputs.version_name }}.apk
             version.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

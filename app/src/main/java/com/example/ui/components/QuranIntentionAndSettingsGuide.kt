@@ -511,6 +511,7 @@ fun ComprehensiveSettingsAndGuideTab(
     readingLogs: List<ReadingLog>,
     spiritualMessages: List<SpiritualMessageItem>,
     onResumeReadingAtLastStop: () -> Unit,
+    onOpenHistoryEntry: (ReadingLog) -> Unit = {},
     onOpenBackupDialog: () -> Unit,
     onOpenSpiritualMessage: (SpiritualMessageItem) -> Unit,
     onGenerateNewSpiritualMessage: () -> Unit,
@@ -1005,7 +1006,10 @@ fun ComprehensiveSettingsAndGuideTab(
                             shape = RoundedCornerShape(12.dp),
                             color = Color(0xFFFDF8EC),
                             border = BorderStroke(0.8.dp, GoldBorder),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onOpenHistoryEntry(log) }
                         ) {
                             Column(modifier = Modifier.padding(12.dp)) {
                                 Row(

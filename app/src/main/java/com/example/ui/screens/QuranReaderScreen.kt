@@ -100,7 +100,10 @@ import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.GoldBorder
 import com.example.ui.theme.MushafQuranFontFamily
 import com.example.ui.theme.RoyalNavyDark
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Collections
 import java.util.Locale
 
 // Keep helper for URL compatibility if needed by tests
@@ -148,6 +151,8 @@ fun QuranReaderScreen(
     activeTrackId: String = "main",
     activeTrackName: String,
     initialPage: Int,
+    externalJumpNonce: Int = 0,
+    externalFocusVerseKey: String? = null,
     isFixedSurahWerd: Boolean = false,
     isFullScreen: Boolean = false,
     onToggleFullScreen: (Boolean) -> Unit = {},
@@ -202,7 +207,8 @@ fun QuranReaderScreen(
         )
     }
 
-    val currentPage = pagerState.currentPage + 1
+    val sharedTextMeasurer = rememberTextMeasurer(cacheSize = 64)
+    val currentPage by remember(pagerState) { derivedStateOf { pagerState.currentPage + 1 } }
     var hasSettledInitialPage by remember(activeTrackId) { mutableStateOf(false) }
 
     // Reader customization states
@@ -225,7 +231,13 @@ fun QuranReaderScreen(
 
     // Single-tap reading focus state (strong light-gray highlight) + double-tap detector
     var focusedReadingVerseKey by remember(activeTrackId, backupVersion) {
-        mutableStateOf(quranPrefs.getString("focused_verse_key_$activeTrackId", null))
+        mutableStateOf(
+            if (externalJumpNonce > 0 && !externalFocusVerseKey.isNullOrBlank()) {
+                externalFocusVerseKey
+            } else {
+                quranPrefs.getString("focused_verse_key_$activeTrackId", null)
+            }
+        )
     }
     var lastTappedVerseKey by remember { mutableStateOf<String?>(null) }
     var lastTapTimestampMs by remember { mutableLongStateOf(0L) }
@@ -276,12 +288,30 @@ fun QuranReaderScreen(
     var showSearchDialog by remember { mutableStateOf(false) }
     var showSurahIndexDialog by remember { mutableStateOf(false) }
 
-    // Synchronize if parent requests jumping to a specific page
-    LaunchedEffect(initialPage, activeTrackId) {
-        if (initialPage in 1..604 && initialPage != pagerState.currentPage + 1) {
-            pagerState.scrollToPage(initialPage - 1)
+    // Synchronize only on track change or explicit external jump (avoids snapping back during rapid swipes)
+    LaunchedEffect(activeTrackId, externalJumpNonce) {
+        if (externalJumpNonce > 0) {
+            if (!externalFocusVerseKey.isNullOrBlank()) {
+                focusedReadingVerseKey = externalFocusVerseKey
+            }
+            if (initialPage in 1..604 && initialPage != pagerState.currentPage + 1) {
+                pagerState.scrollToPage(initialPage - 1)
+            }
         }
         hasSettledInitialPage = true
+    }
+
+    // Pre-tokenize adjacent Mushaf pages off the main thread for instant page turns
+    LaunchedEffect(currentPage, isDatabaseReady) {
+        if (isDatabaseReady) {
+            withContext(Dispatchers.Default) {
+                for (offset in listOf(1, -1, 2, -2)) {
+                    val targetP = (currentPage + offset).coerceIn(1, 604)
+                    val verses = OfflineQuranDatabase.getVersesForPage(context, targetP)
+                    prewarmMushafPageTokens(verses)
+                }
+            }
+        }
     }
 
     // When audio player advances to an Ayah on a different page, scroll pager automatically
@@ -339,15 +369,24 @@ fun QuranReaderScreen(
         onAutoSaveStopBookmark(surahName, ayahNumber, pageNumber)
     }
 
-    // Automatically save stop-point whenever user flips pages or taps a verse (after initial page has settled)
-    LaunchedEffect(currentPage, currentSurahInfo, floatingPopoverVerse, activeTrackId, hasSettledInitialPage, isDatabaseReady) {
-        if (isDatabaseReady && hasSettledInitialPage) {
-            val targetVerse = floatingPopoverVerse?.takeIf { it.page == currentPage }
-                ?: currentPageVerses.firstOrNull { it.surahNameAr == bookmarkedSurah && it.ayahNumber == bookmarkedAyah }
-                ?: currentPageVerses.firstOrNull()
+    // Automatically save stop-point once pager settles (never mid-swipe to keep page turning jank-free)
+    LaunchedEffect(
+        pagerState.settledPage,
+        pagerState.isScrollInProgress,
+        floatingPopoverVerse,
+        activeTrackId,
+        hasSettledInitialPage,
+        isDatabaseReady
+    ) {
+        if (isDatabaseReady && hasSettledInitialPage && !pagerState.isScrollInProgress) {
+            val settledPageNum = (pagerState.settledPage + 1).coerceIn(1, 604)
+            val settledVerses = OfflineQuranDatabase.getVersesForPage(context, settledPageNum)
+            val targetVerse = floatingPopoverVerse?.takeIf { it.page == settledPageNum }
+                ?: settledVerses.firstOrNull { it.surahNameAr == bookmarkedSurah && it.ayahNumber == bookmarkedAyah }
+                ?: settledVerses.firstOrNull()
             val sName = targetVerse?.surahNameAr ?: currentSurahInfo.nameArabic
             val aNum = targetVerse?.ayahNumber ?: 1
-            persistAutoStopPoint(sName, aNum, currentPage)
+            persistAutoStopPoint(sName, aNum, settledPageNum)
         }
     }
 
@@ -893,6 +932,8 @@ fun QuranReaderScreen(
             } else {
                 HorizontalPager(
                     state = pagerState,
+                    key = { it },
+                    beyondViewportPageCount = 1,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
@@ -903,12 +944,38 @@ fun QuranReaderScreen(
                         OfflineQuranDatabase.getVersesForPage(context, pageNum)
                     }
 
-                    val activePlayingVerse = if (audioPlaybackState.isPlaying && !audioPlaybackState.isFullSurahMode) {
+                    val activePlayingVerse = if (
+                        audioPlaybackState.isPlaying &&
+                        !audioPlaybackState.isFullSurahMode &&
+                        audioPlaybackState.currentPage == pageNum
+                    ) {
                         versesOnThisPage.find {
                             it.surahNumber == audioPlaybackState.currentSurahNumber &&
                                     it.ayahNumber == audioPlaybackState.currentAyahNumber
                         }
                     } else null
+
+                    val pageSelectedVerse = (floatingPopoverVerse ?: activePlayingVerse ?: selectedVerseForSheet)
+                        ?.takeIf { it.page == pageNum }
+
+                    val pageFocusedKey = remember(focusedReadingVerseKey, versesOnThisPage) {
+                        focusedReadingVerseKey?.takeIf { key ->
+                            versesOnThisPage.any { "${it.surahNumber}:${it.ayahNumber}" == key }
+                        }
+                    }
+
+                    val pageActiveWordKey = if (activeWordPronunciation?.wordKey != null) {
+                        val candidateKey = activeWordPronunciation!!.wordKey
+                        if (versesOnThisPage.any { candidateKey.startsWith("${it.surahNumber}:${it.ayahNumber}:") }) {
+                            candidateKey
+                        } else null
+                    } else null
+
+                    val pageBookmarkedAyah = remember(bookmarkedSurah, bookmarkedAyah, versesOnThisPage) {
+                        if (versesOnThisPage.any { it.surahNameAr == bookmarkedSurah && it.ayahNumber == bookmarkedAyah }) {
+                            bookmarkedAyah
+                        } else -1
+                    }
 
                     val activeWordHighlightColor = if (isNightMushafMode) {
                         Color(0xFF10B981).copy(alpha = 0.42f)
@@ -919,6 +986,7 @@ fun QuranReaderScreen(
                     MushafPageContent(
                         pageNumber = pageNum,
                         verses = versesOnThisPage,
+                        textMeasurer = sharedTextMeasurer,
                         isAyahByAyahMode = isAyahByAyahMode,
                         fontScaleSp = fontScaleSp,
                         fontSliderOffsetSp = fontSliderOffsetSp,
@@ -975,13 +1043,13 @@ fun QuranReaderScreen(
                                 }
                             }
                         },
-                        bookmarkedSurah = bookmarkedSurah,
-                        bookmarkedAyah = bookmarkedAyah,
+                        bookmarkedSurah = if (pageBookmarkedAyah > 0) bookmarkedSurah else "",
+                        bookmarkedAyah = pageBookmarkedAyah,
                         memorizedAyahKeys = memorizedAyahKeys,
-                        focusedReadingVerseKey = focusedReadingVerseKey,
-                        activeWordKey = activeWordPronunciation?.wordKey,
+                        focusedReadingVerseKey = pageFocusedKey,
+                        activeWordKey = pageActiveWordKey,
                         activeWordHighlightColor = activeWordHighlightColor,
-                        selectedVerse = floatingPopoverVerse ?: activePlayingVerse ?: selectedVerseForSheet,
+                        selectedVerse = pageSelectedVerse,
                         onVerseClicked = { clickedVerse ->
                             QuranAudioPlayerManager.stopWordPronunciation()
                             val clickedKey = "${clickedVerse.surahNumber}:${clickedVerse.ayahNumber}"
@@ -3358,6 +3426,113 @@ internal fun buildMushafGroupAnnotatedText(
     }
 }
 
+private fun <K, V> createBoundedLruCache(maxEntries: Int): MutableMap<K, V> {
+    return Collections.synchronizedMap(
+        object : LinkedHashMap<K, V>(maxEntries + 1, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean {
+                return size > maxEntries
+            }
+        }
+    )
+}
+
+private data class ParsedMushafToken(
+    val leadingRubCount: Int,
+    val wordPart: String,
+    val coreWord: String,
+    val isDivineName: Boolean,
+    val isPureWaqfToken: Boolean,
+    val spokenWordIndex: Int,
+    val hasSajda: Boolean
+)
+
+private data class ParsedMushafVerse(
+    val totalWordsInAyah: Int,
+    val tokens: List<ParsedMushafToken>
+)
+
+private val parsedMushafVerseCache = createBoundedLruCache<String, ParsedMushafVerse>(1200)
+
+private fun getOrCreateParsedMushafVerse(rawText: String): ParsedMushafVerse {
+    parsedMushafVerseCache[rawText]?.let { return it }
+    val normalizedText = collapseRepeatedSpaces(rawText)
+    val rawTokens = normalizedText.split(' ')
+    var spokenWordCounter = 0
+    val parsedTokens = ArrayList<ParsedMushafToken>(rawTokens.size)
+    for (token in rawTokens) {
+        if (token.isEmpty()) {
+            parsedTokens.add(
+                ParsedMushafToken(
+                    leadingRubCount = 0,
+                    wordPart = "",
+                    coreWord = "",
+                    isDivineName = false,
+                    isPureWaqfToken = true,
+                    spokenWordIndex = 0,
+                    hasSajda = false
+                )
+            )
+            continue
+        }
+        var leadIdx = 0
+        while (leadIdx < token.length && token[leadIdx] == '\u06DE') {
+            leadIdx++
+        }
+        val remainingToken = if (leadIdx > 0) token.substring(leadIdx) else token
+        var wordPart = ""
+        var coreWord = ""
+        var isDivineName = false
+        var isPureWaqfToken = true
+        var spokenWordIndex = 0
+        var hasSajda = false
+        if (remainingToken.isNotEmpty()) {
+            val sajdaIdx = remainingToken.indexOf('۩')
+            hasSajda = sajdaIdx >= 0
+            wordPart = when {
+                sajdaIdx > 0 -> remainingToken.substring(0, sajdaIdx)
+                sajdaIdx == 0 -> ""
+                else -> remainingToken
+            }
+            if (wordPart.isNotEmpty()) {
+                var splitIdx = wordPart.length
+                while (splitIdx > 0 && isUthmaniWaqfChar(wordPart[splitIdx - 1])) {
+                    splitIdx--
+                }
+                coreWord = if (splitIdx < wordPart.length) wordPart.substring(0, splitIdx) else wordPart
+                isDivineName = normalizeWordForDivineNameCheck(coreWord) in DIVINE_NAME_NORMALIZED_FORMS
+                isPureWaqfToken = coreWord.isEmpty() || coreWord.all { isUthmaniWaqfChar(it) }
+                if (coreWord.isNotEmpty() && !isPureWaqfToken) {
+                    spokenWordCounter++
+                    spokenWordIndex = spokenWordCounter
+                }
+            }
+        }
+        parsedTokens.add(
+            ParsedMushafToken(
+                leadingRubCount = leadIdx,
+                wordPart = wordPart,
+                coreWord = coreWord,
+                isDivineName = isDivineName,
+                isPureWaqfToken = isPureWaqfToken,
+                spokenWordIndex = spokenWordIndex,
+                hasSajda = hasSajda
+            )
+        )
+    }
+    val parsed = ParsedMushafVerse(
+        totalWordsInAyah = spokenWordCounter.coerceAtLeast(1),
+        tokens = parsedTokens
+    )
+    parsedMushafVerseCache[rawText] = parsed
+    return parsed
+}
+
+private fun prewarmMushafPageTokens(verses: List<OfflineVerse>) {
+    for (v in verses) {
+        getOrCreateParsedMushafVerse(v.textAr)
+    }
+}
+
 private fun androidx.compose.ui.text.AnnotatedString.Builder.appendShamarlyColoredQuranText(
     rawText: String,
     baseTextColor: Color,
@@ -3373,16 +3548,15 @@ private fun androidx.compose.ui.text.AnnotatedString.Builder.appendShamarlyColor
     endsJuz: Boolean = false,
     juzNumber: Int = 1
 ) {
-    // 1. Before rendering, collapse any repeated spaces in the source string to a single space.
-    val normalizedText = collapseRepeatedSpaces(rawText)
-    val totalWordsInAyah = if (verseTagKey.isNotEmpty()) countSpokenWordsInAyah(normalizedText) else 1
-    var spokenWordCounter = 0
+    // 1. Use pre-parsed/cached Uthmani word tokens to avoid repeated regex/normalization work during page turns.
+    val parsedVerse = getOrCreateParsedMushafVerse(rawText)
+    val totalWordsInAyah = if (verseTagKey.isNotEmpty()) parsedVerse.totalWordsInAyah else 1
+    val tokens = parsedVerse.tokens
 
     // 2. Keep each ayah as one continuous inline Arabic text stream with standard single spaces (' ').
     // Never insert non-breaking spaces (\u00A0, \u202F), never wrap words in separate layout elements,
     // and never split a word from its trailing Uthmani marks.
-    val tokens = normalizedText.split(' ')
-    tokens.forEachIndexed { tokenIdx, token ->
+    for (tokenIdx in tokens.indices) {
         if (tokenIdx > 0) {
             withStyle(
                 SpanStyle(
@@ -3393,92 +3567,64 @@ private fun androidx.compose.ui.text.AnnotatedString.Builder.appendShamarlyColor
                 append(" ")
             }
         }
-        if (token.isNotEmpty()) {
-            var leadIdx = 0
-            while (leadIdx < token.length && token[leadIdx] == '\u06DE') {
-                leadIdx++
-            }
-            for (k in 0 until leadIdx) {
+        val token = tokens[tokenIdx]
+        if (token.leadingRubCount > 0 || token.wordPart.isNotEmpty() || token.hasSajda) {
+            for (k in 0 until token.leadingRubCount) {
                 appendInlineContent("RUB_STAR_$rubInHizb", "۞")
             }
-            val remainingToken = token.substring(leadIdx)
-            if (remainingToken.isNotEmpty()) {
-                val sajdaIdx = remainingToken.indexOf('۩')
-                val hasSajda = sajdaIdx >= 0
-                val wordPart = if (sajdaIdx > 0) {
-                    remainingToken.substring(0, sajdaIdx)
-                } else if (sajdaIdx == 0) {
-                    ""
-                } else {
-                    remainingToken
+            if (token.wordPart.isNotEmpty()) {
+                val isSpokenWord = token.spokenWordIndex > 0 && verseTagKey.isNotEmpty()
+                val currentWordKey = if (isSpokenWord) "$verseTagKey:${token.spokenWordIndex}" else ""
+                val isWordPronouncing = currentWordKey.isNotEmpty() && currentWordKey == activeWordKey
+                val effectiveWordBg = if (isWordPronouncing) activeWordHighlightColor else bgHighlight
+
+                val tokenColor = when {
+                    isWordPronouncing -> Color(0xFF064E3B)
+                    token.isPureWaqfToken -> waqfColor
+                    token.isDivineName -> divineNameColor
+                    else -> baseTextColor
                 }
 
-                if (wordPart.isNotEmpty()) {
-                    var splitIdx = wordPart.length
-                    while (splitIdx > 0 && isUthmaniWaqfChar(wordPart[splitIdx - 1])) {
-                        splitIdx--
-                    }
-                    val coreWord = wordPart.substring(0, splitIdx)
-                    val normalizedCore = normalizeWordForDivineNameCheck(coreWord)
-                    val isDivineName = normalizedCore in DIVINE_NAME_NORMALIZED_FORMS
-                    val isPureWaqfToken = coreWord.isEmpty() || coreWord.all { isUthmaniWaqfChar(it) }
-
-                    val isSpokenWord = coreWord.isNotEmpty() && !isPureWaqfToken && verseTagKey.isNotEmpty()
-                    if (isSpokenWord) {
-                        spokenWordCounter++
-                    }
-                    val currentWordKey = if (isSpokenWord) "$verseTagKey:$spokenWordCounter" else ""
-                    val isWordPronouncing = currentWordKey.isNotEmpty() && currentWordKey == activeWordKey
-                    val effectiveWordBg = if (isWordPronouncing) activeWordHighlightColor else bgHighlight
-
-                    val tokenColor = when {
-                        isWordPronouncing -> Color(0xFF064E3B)
-                        isPureWaqfToken -> waqfColor
-                        isDivineName -> divineNameColor
-                        else -> baseTextColor
-                    }
-
-                    if (hasSajda) {
-                        pushStringAnnotation(tag = "SAJDAH_WORD", annotation = "sajda")
-                    }
-                    if (isSpokenWord) {
-                        pushStringAnnotation(
-                            tag = "WORD_TAP",
-                            annotation = "$currentWordKey|$totalWordsInAyah|$coreWord"
+                if (token.hasSajda) {
+                    pushStringAnnotation(tag = "SAJDAH_WORD", annotation = "sajda")
+                }
+                if (isSpokenWord) {
+                    pushStringAnnotation(
+                        tag = "WORD_TAP",
+                        annotation = "$currentWordKey|$totalWordsInAyah|${token.coreWord}"
+                    )
+                }
+                if (token.isPureWaqfToken) {
+                    withStyle(
+                        SpanStyle(
+                            color = tokenColor,
+                            fontSize = (fontSizeSp * 1.08f).sp,
+                            fontWeight = FontWeight.Normal,
+                            background = effectiveWordBg
                         )
+                    ) {
+                        append(token.wordPart)
                     }
-                    if (isPureWaqfToken) {
-                        withStyle(
-                            SpanStyle(
-                                color = tokenColor,
-                                fontSize = (fontSizeSp * 1.08f).sp,
-                                fontWeight = FontWeight.Normal,
-                                background = effectiveWordBg
-                            )
-                        ) {
-                            append(wordPart)
-                        }
-                    } else {
-                        withStyle(
-                            SpanStyle(
-                                color = tokenColor,
-                                background = effectiveWordBg
-                            )
-                        ) {
-                            append(wordPart)
-                        }
-                    }
-                    if (isSpokenWord) {
-                        pop()
-                    }
-                    if (hasSajda) {
-                        pop()
+                } else {
+                    withStyle(
+                        SpanStyle(
+                            color = tokenColor,
+                            background = effectiveWordBg
+                        )
+                    ) {
+                        append(token.wordPart)
                     }
                 }
+                if (isSpokenWord) {
+                    pop()
+                }
+                if (token.hasSajda) {
+                    pop()
+                }
+            }
 
-                if (hasSajda) {
-                    appendInlineContent("SAJDAH_MARK", "۩")
-                }
+            if (token.hasSajda) {
+                appendInlineContent("SAJDAH_MARK", "۩")
             }
         }
     }
@@ -3735,18 +3881,211 @@ private fun buildJustifiedMushafLine(
 
 private sealed interface MushafRenderEntry {
     data class SurahHeader(val verse: OfflineVerse) : MushafRenderEntry
-    data class BasmalahLine(val text: AnnotatedString) : MushafRenderEntry
+    data class BasmalahLine(
+        val text: AnnotatedString,
+        val strokeText: AnnotatedString = stripBackgroundsForStrokeOverlay(text)
+    ) : MushafRenderEntry
     data class QuranVerseLine(
         val text: AnnotatedString,
         val groupVerses: List<OfflineVerse>,
-        val centerShortEnd: Boolean
+        val centerShortEnd: Boolean,
+        val strokeText: AnnotatedString = stripBackgroundsForStrokeOverlay(text)
     ) : MushafRenderEntry
 }
+
+private data class PageFitCacheKey(
+    val pageNumber: Int,
+    val textWrapWidthPx: Int,
+    val availableHeightPx: Int,
+    val effectiveSurahBannerPx: Int
+)
+
+private data class PageFitCacheValue(
+    val autoFittedBaseSp: Float,
+    val metrics: Triple<Int, Int, Float>
+)
+
+private data class PageBaseRenderCacheKey(
+    val pageNumber: Int,
+    val displayFontSp: Float,
+    val textWrapWidthPx: Int,
+    val availableHeightPx: Int,
+    val isNightMode: Boolean
+)
+
+private data class PageBaseRenderCacheValue(
+    val entries: List<MushafRenderEntry>,
+    val displayMetrics: Triple<Int, Int, Float>
+)
+
+private data class InlineContentCacheKey(
+    val fontSizeSp: Float,
+    val isNightMode: Boolean,
+    val rubInHizb: Int
+)
+
+private data class CachedInlineMaps(
+    val inlineMap: Map<String, InlineTextContent>,
+    val strokePlaceholderMap: Map<String, InlineTextContent>
+)
+
+private val mushafPageFitCache = createBoundedLruCache<PageFitCacheKey, PageFitCacheValue>(256)
+private val mushafPageBaseRenderCache = createBoundedLruCache<PageBaseRenderCacheKey, PageBaseRenderCacheValue>(32)
+private val mushafInlineMapsCache = createBoundedLruCache<InlineContentCacheKey, CachedInlineMaps>(24)
+
+private fun getCachedMushafInlineMaps(
+    fontSizeSp: Float,
+    isNightMode: Boolean,
+    rubInHizb: Int,
+    juzNumber: Int
+): CachedInlineMaps {
+    val key = InlineContentCacheKey(fontSizeSp, isNightMode, rubInHizb)
+    mushafInlineMapsCache[key]?.let { return it }
+    val inlineMap = mushafInlineContent(
+        fontSizeSp = fontSizeSp,
+        isNightMode = isNightMode,
+        rubInHizb = rubInHizb,
+        juzNumber = juzNumber
+    )
+    val strokeMap = inlineMap.mapValues { (_, content) ->
+        InlineTextContent(content.placeholder) { _ -> }
+    }
+    val cached = CachedInlineMaps(inlineMap, strokeMap)
+    mushafInlineMapsCache[key] = cached
+    return cached
+}
+
+private fun applyInteractiveHighlightsToEntries(
+    baseEntries: List<MushafRenderEntry>,
+    versesOnPage: List<OfflineVerse>,
+    isNightMode: Boolean,
+    bookmarkedSurah: String,
+    bookmarkedAyah: Int,
+    memorizedAyahKeys: Set<String>,
+    focusedReadingVerseKey: String?,
+    selectedVerse: OfflineVerse?,
+    activeWordKey: String?,
+    activeWordHighlightColor: Color
+): List<MushafRenderEntry> {
+    val bookmarkedKey = if (bookmarkedAyah > 0 && bookmarkedSurah.isNotBlank()) {
+        versesOnPage.firstOrNull {
+            it.surahNameAr == bookmarkedSurah && it.ayahNumber == bookmarkedAyah
+        }?.let { "${it.surahNumber}:${it.ayahNumber}" }
+    } else null
+
+    val selectedKey = selectedVerse?.let { "${it.surahNumber}:${it.ayahNumber}" }
+
+    var anyVerseHighlighted = false
+    for (v in versesOnPage) {
+        val k = "${v.surahNumber}:${v.ayahNumber}"
+        if (k == focusedReadingVerseKey ||
+            k == selectedKey ||
+            k == bookmarkedKey ||
+            memorizedAyahKeys.contains(k) ||
+            (activeWordKey != null && activeWordKey.startsWith("$k:"))
+        ) {
+            anyVerseHighlighted = true
+            break
+        }
+    }
+    if (!anyVerseHighlighted) return baseEntries
+
+    return baseEntries.map { entry ->
+        if (entry !is MushafRenderEntry.QuranVerseLine) return@map entry
+        val ayahAnns = entry.text.getStringAnnotations("AYAH_TAP", 0, entry.text.length)
+        val wordAnns = if (activeWordKey != null) {
+            entry.text.getStringAnnotations("WORD_TAP", 0, entry.text.length)
+                .filter { it.item.startsWith("$activeWordKey|") }
+        } else emptyList()
+
+        val hasAyahMatch = ayahAnns.any { ann ->
+            ann.item == focusedReadingVerseKey ||
+                ann.item == selectedKey ||
+                ann.item == bookmarkedKey ||
+                memorizedAyahKeys.contains(ann.item)
+        }
+        if (!hasAyahMatch && wordAnns.isEmpty()) {
+            return@map entry
+        }
+
+        val raw = entry.text.text
+        val highlighted = buildAnnotatedString {
+            append(entry.text)
+            for (ann in ayahAnns) {
+                val key = ann.item
+                val isFocusedReading = (focusedReadingVerseKey == key)
+                val isSelected = (selectedKey == key)
+                val isBookmarked = (bookmarkedKey == key)
+                val isMemorized = memorizedAyahKeys.contains(key)
+                if (!isFocusedReading && !isSelected && !isBookmarked && !isMemorized) continue
+
+                val bgHighlight = when {
+                    isFocusedReading -> if (isNightMode) Color(0xFF1E3A5F).copy(alpha = 0.45f) else Color(0xFFF3E5AB).copy(alpha = 0.42f)
+                    isSelected -> GoldAccent.copy(alpha = 0.22f)
+                    isBookmarked -> if (isNightMode) EmeraldGreen.copy(alpha = 0.20f) else Color(0xFFD8F3DC).copy(alpha = 0.50f)
+                    isMemorized -> GoldAccent.copy(alpha = 0.14f)
+                    else -> Color.Transparent
+                }
+                if (bgHighlight != Color.Transparent) {
+                    addStyle(SpanStyle(background = bgHighlight), ann.start, ann.end)
+                }
+
+                if (isBookmarked || isMemorized) {
+                    val safeEnd = ann.end.coerceAtMost(raw.length)
+                    for (idx in ann.start until safeEnd) {
+                        if (isAyahRosetteStartChar(raw[idx])) {
+                            val ornamentColor = when {
+                                isNightMode -> Color.White
+                                isBookmarked -> EmeraldGreen
+                                else -> GoldAccent
+                            }
+                            val styleStart = if (idx > ann.start && raw[idx - 1] == ' ') idx - 1 else idx
+                            addStyle(SpanStyle(color = ornamentColor), styleStart, idx + 1)
+                            if (isBookmarked) {
+                                addStringAnnotation(
+                                    tag = "BOOKMARKED_AYAH_MARKER",
+                                    annotation = key,
+                                    start = idx,
+                                    end = idx + 1
+                                )
+                            }
+                            break
+                        }
+                    }
+                }
+            }
+            for (wAnn in wordAnns) {
+                addStyle(
+                    SpanStyle(
+                        color = Color(0xFF064E3B),
+                        background = activeWordHighlightColor
+                    ),
+                    wAnn.start,
+                    wAnn.end
+                )
+            }
+        }
+        entry.copy(
+            text = highlighted,
+            strokeText = stripBackgroundsForStrokeOverlay(highlighted)
+        )
+    }
+}
+
+private val MUSHAF_FRAME_GOLD_BRUSH = Brush.verticalGradient(
+    colors = listOf(GoldAccent, GoldBorder, GoldAccent)
+)
+private val MUSHAF_SHAPE_10 = RoundedCornerShape(10.dp)
+private val MUSHAF_SHAPE_14 = RoundedCornerShape(14.dp)
+private val MUSHAF_SHAPE_12 = RoundedCornerShape(12.dp)
+private val MUSHAF_SHAPE_9 = RoundedCornerShape(9.dp)
+private val MUSHAF_SHAPE_7 = RoundedCornerShape(7.dp)
 
 @Composable
 internal fun MushafPageContent(
     pageNumber: Int,
     verses: List<OfflineVerse>,
+    textMeasurer: TextMeasurer = rememberTextMeasurer(),
     isAyahByAyahMode: Boolean,
     fontScaleSp: Float,
     fontSliderOffsetSp: Float = 0f,
@@ -3832,20 +4171,18 @@ internal fun MushafPageContent(
             .then(
                 if (isFullScreen) {
                     Modifier
-                        .border(1.2.dp, GoldAccent.copy(alpha = 0.75f), RoundedCornerShape(10.dp))
-                        .clip(RoundedCornerShape(10.dp))
+                        .border(1.2.dp, GoldAccent.copy(alpha = 0.75f), MUSHAF_SHAPE_10)
+                        .clip(MUSHAF_SHAPE_10)
                 } else {
                     Modifier
                         .border(
                             width = 1.8.dp,
-                            brush = Brush.verticalGradient(
-                                colors = listOf(GoldAccent, GoldBorder, GoldAccent)
-                            ),
-                            shape = RoundedCornerShape(14.dp)
+                            brush = MUSHAF_FRAME_GOLD_BRUSH,
+                            shape = MUSHAF_SHAPE_14
                         )
                         .padding(2.dp)
-                        .border(1.dp, GoldBorder, RoundedCornerShape(12.dp))
-                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.dp, GoldBorder, MUSHAF_SHAPE_12)
+                        .clip(MUSHAF_SHAPE_12)
                 }
             )
             .background(pageCardColor),
@@ -4241,7 +4578,6 @@ internal fun MushafPageContent(
                 }
 
                 val density = LocalDensity.current
-                val textMeasurer = rememberTextMeasurer()
                 var measuredSurahBannerHeightPx by remember { mutableIntStateOf(0) }
 
                 // Tight cohesive line spacing (1.48x) with includeFontPadding = false maximizes default font size without clipping harakat.
@@ -4371,8 +4707,8 @@ internal fun MushafPageContent(
                         return Triple(totalHeight, totalLines, lastLineFillRatio)
                     }
 
-                    // Binary-search largest font size; strictly cap <= 15 lines on standard pages and avoid 2-3 word orphan last lines.
-                    val autoFittedBaseSp = remember(
+                    // Binary-search largest font size (cached per page geometry so page turns never re-measure).
+                    val fitCacheResult = remember(
                         pageNumber,
                         surahGroups,
                         textWrapWidthPx,
@@ -4380,144 +4716,183 @@ internal fun MushafPageContent(
                         effectiveSurahBannerPx
                     ) {
                         if (availableWidthPx <= 0 || availableHeightPx <= 0) {
-                            (maxWidth.value * 0.058f).coerceIn(18f, 36f)
+                            val fallbackSp = (maxWidth.value * 0.058f).coerceIn(18f, 36f)
+                            PageFitCacheValue(fallbackSp, Triple(0, 0, 1f))
                         } else {
-                            val stepSp = 0.25f
-                            val safeMaxHeightPx = (availableHeightPx - verticalCushionPx)
-                                .coerceAtLeast(availableHeightPx / 2)
-                            val isOpeningCeremonialPage = (pageNumber == 1 || pageNumber == 2)
-                            val maxAutoFitCapSp = if (isOpeningCeremonialPage) 26.5f else 44.0f
-                            val isStandardSinglePage = surahGroups.size == 1 &&
-                                surahGroups.none { it.first.ayahNumber == 1 } &&
-                                verses.size >= 4
-                            val lastGroupVerses = surahGroups.lastOrNull()?.second
-                            val lastVerseOnPage = lastGroupVerses?.lastOrNull()
-                            val lastSurahTotalAyahs = lastVerseOnPage?.let {
-                                QuranDataHelper.getSurahByNumber(it.surahNumber)?.totalAyahs
-                            } ?: Int.MAX_VALUE
-                            val pageEndsSurah = lastVerseOnPage != null && lastVerseOnPage.ayahNumber >= lastSurahTotalAyahs
+                            val fitKey = PageFitCacheKey(
+                                pageNumber = pageNumber,
+                                textWrapWidthPx = textWrapWidthPx,
+                                availableHeightPx = availableHeightPx,
+                                effectiveSurahBannerPx = effectiveSurahBannerPx
+                            )
+                            mushafPageFitCache[fitKey] ?: run {
+                                val stepSp = 0.25f
+                                val safeMaxHeightPx = (availableHeightPx - verticalCushionPx)
+                                    .coerceAtLeast(availableHeightPx / 2)
+                                val isOpeningCeremonialPage = (pageNumber == 1 || pageNumber == 2)
+                                val maxAutoFitCapSp = if (isOpeningCeremonialPage) 26.5f else 44.0f
+                                val isStandardSinglePage = surahGroups.size == 1 &&
+                                    surahGroups.none { it.first.ayahNumber == 1 } &&
+                                    verses.size >= 4
+                                val lastGroupVerses = surahGroups.lastOrNull()?.second
+                                val lastVerseOnPage = lastGroupVerses?.lastOrNull()
+                                val lastSurahTotalAyahs = lastVerseOnPage?.let {
+                                    QuranDataHelper.getSurahByNumber(it.surahNumber)?.totalAyahs
+                                } ?: Int.MAX_VALUE
+                                val pageEndsSurah = lastVerseOnPage != null && lastVerseOnPage.ayahNumber >= lastSurahTotalAyahs
 
-                            fun searchMaxFont(minSp: Float, maxSp: Float, maxLinesCap: Int?): Pair<Float, Triple<Int, Int, Float>>? {
-                                var lIdx = 0
-                                var hIdx = ((maxSp - minSp) / stepSp).toInt()
-                                var bestSp: Float? = null
-                                var bestMetrics: Triple<Int, Int, Float>? = null
-                                while (lIdx <= hIdx) {
-                                    val midIdx = (lIdx + hIdx) / 2
-                                    val candidate = minSp + midIdx * stepSp
-                                    val metrics = measurePageMetrics(candidate)
-                                    val fitsHeight = metrics.first <= safeMaxHeightPx
-                                    val fitsLines = maxLinesCap == null || metrics.second <= maxLinesCap
-                                    if (fitsHeight && fitsLines) {
-                                        bestSp = candidate
-                                        bestMetrics = metrics
-                                        lIdx = midIdx + 1
-                                    } else {
-                                        hIdx = midIdx - 1
+                                fun searchMaxFont(minSp: Float, maxSp: Float, maxLinesCap: Int?): Pair<Float, Triple<Int, Int, Float>>? {
+                                    var lIdx = 0
+                                    var hIdx = ((maxSp - minSp) / stepSp).toInt()
+                                    var bestSp: Float? = null
+                                    var bestMetrics: Triple<Int, Int, Float>? = null
+                                    while (lIdx <= hIdx) {
+                                        val midIdx = (lIdx + hIdx) / 2
+                                        val candidate = minSp + midIdx * stepSp
+                                        val metrics = measurePageMetrics(candidate)
+                                        val fitsHeight = metrics.first <= safeMaxHeightPx
+                                        val fitsLines = maxLinesCap == null || metrics.second <= maxLinesCap
+                                        if (fitsHeight && fitsLines) {
+                                            bestSp = candidate
+                                            bestMetrics = metrics
+                                            lIdx = midIdx + 1
+                                        } else {
+                                            hIdx = midIdx - 1
+                                        }
                                     }
+                                    return if (bestSp != null && bestMetrics != null) bestSp to bestMetrics else null
                                 }
-                                return if (bestSp != null && bestMetrics != null) bestSp to bestMetrics else null
-                            }
 
-                            val capped15Match = if (isStandardSinglePage) {
-                                searchMaxFont(minSp = 12.0f, maxSp = maxAutoFitCapSp, maxLinesCap = 15)
-                            } else {
-                                null
-                            }
+                                val capped15Match = if (isStandardSinglePage) {
+                                    searchMaxFont(minSp = 12.0f, maxSp = maxAutoFitCapSp, maxLinesCap = 15)
+                                } else {
+                                    null
+                                }
 
-                            val tuned15Sp = capped15Match?.let { (bestSp, bestMetrics) ->
-                                val (_, bestLines, bestFill) = bestMetrics
-                                if (!pageEndsSurah && bestFill < 0.78f) {
-                                    var best15GoodSp: Float? = null
-                                    var best14GoodSp: Float? = null
-                                    var highestFillSp = bestSp
-                                    var highestFill = bestFill
-                                    var highestFillLines = bestLines
+                                var chosenMetrics: Triple<Int, Int, Float>? = null
+                                val tuned15Sp = capped15Match?.let { (bestSp, bestMetrics) ->
+                                    val (_, bestLines, bestFill) = bestMetrics
+                                    chosenMetrics = bestMetrics
+                                    if (!pageEndsSurah && bestFill < 0.78f) {
+                                        var best15GoodSp: Float? = null
+                                        var best15Metrics: Triple<Int, Int, Float>? = null
+                                        var best14GoodSp: Float? = null
+                                        var best14Metrics: Triple<Int, Int, Float>? = null
+                                        var highestFillSp = bestSp
+                                        var highestFill = bestFill
+                                        var highestFillLines = bestLines
+                                        var highestFillMetrics = bestMetrics
 
-                                    for (stepDown in 1..12) {
-                                        val candSp = (bestSp - stepDown * stepSp).coerceAtLeast(12.0f)
-                                        val (cH, cLines, cFill) = measurePageMetrics(candSp)
-                                        if (cH <= safeMaxHeightPx && cLines <= 15) {
-                                            if (cLines == 15 && cFill >= 0.76f && best15GoodSp == null) {
-                                                best15GoodSp = candSp
-                                                break
-                                            }
-                                            if (cLines == 14 && cFill >= 0.80f && best14GoodSp == null) {
-                                                best14GoodSp = candSp
-                                            }
-                                            if (cLines in 14..15) {
-                                                val betterFill = cFill > highestFill + 0.04f ||
-                                                    (cLines == 15 && highestFillLines != 15 && cFill >= highestFill - 0.04f)
-                                                if (betterFill) {
-                                                    highestFill = cFill
-                                                    highestFillSp = candSp
-                                                    highestFillLines = cLines
+                                        for (stepDown in 1..12) {
+                                            val candSp = (bestSp - stepDown * stepSp).coerceAtLeast(12.0f)
+                                            val m = measurePageMetrics(candSp)
+                                            val (cH, cLines, cFill) = m
+                                            if (cH <= safeMaxHeightPx && cLines <= 15) {
+                                                if (cLines == 15 && cFill >= 0.76f && best15GoodSp == null) {
+                                                    best15GoodSp = candSp
+                                                    best15Metrics = m
+                                                    break
+                                                }
+                                                if (cLines == 14 && cFill >= 0.80f && best14GoodSp == null) {
+                                                    best14GoodSp = candSp
+                                                    best14Metrics = m
+                                                }
+                                                if (cLines in 14..15) {
+                                                    val betterFill = cFill > highestFill + 0.04f ||
+                                                        (cLines == 15 && highestFillLines != 15 && cFill >= highestFill - 0.04f)
+                                                    if (betterFill) {
+                                                        highestFill = cFill
+                                                        highestFillSp = candSp
+                                                        highestFillLines = cLines
+                                                        highestFillMetrics = m
+                                                    }
                                                 }
                                             }
                                         }
-                                    }
-                                    when {
-                                        best15GoodSp != null -> best15GoodSp
-                                        best14GoodSp != null && bestFill < 0.70f -> best14GoodSp
-                                        highestFill >= bestFill + 0.08f -> highestFillSp
-                                        else -> bestSp
-                                    }
-                                } else if (pageEndsSurah && bestLines == 15 && bestFill < 0.36f) {
-                                    var chosenSp = bestSp
-                                    var chosenFill = bestFill
-                                    for (stepDown in 1..8) {
-                                        val candSp = (bestSp - stepDown * stepSp).coerceAtLeast(12.0f)
-                                        val (cH, cLines, cFill) = measurePageMetrics(candSp)
-                                        if (cH <= safeMaxHeightPx && cLines <= 15) {
-                                            if (cLines == 15 && cFill >= 0.48f) {
-                                                chosenSp = candSp
-                                                break
-                                            } else if (cLines in 14..15 && cFill > chosenFill + 0.12f) {
-                                                chosenSp = candSp
-                                                chosenFill = cFill
+                                        when {
+                                            best15GoodSp != null -> {
+                                                chosenMetrics = best15Metrics
+                                                best15GoodSp
+                                            }
+                                            best14GoodSp != null && bestFill < 0.70f -> {
+                                                chosenMetrics = best14Metrics
+                                                best14GoodSp
+                                            }
+                                            highestFill >= bestFill + 0.08f -> {
+                                                chosenMetrics = highestFillMetrics
+                                                highestFillSp
+                                            }
+                                            else -> bestSp
+                                        }
+                                    } else if (pageEndsSurah && bestLines == 15 && bestFill < 0.36f) {
+                                        var chosenSp = bestSp
+                                        var chosenFill = bestFill
+                                        for (stepDown in 1..8) {
+                                            val candSp = (bestSp - stepDown * stepSp).coerceAtLeast(12.0f)
+                                            val m = measurePageMetrics(candSp)
+                                            val (cH, cLines, cFill) = m
+                                            if (cH <= safeMaxHeightPx && cLines <= 15) {
+                                                if (cLines == 15 && cFill >= 0.48f) {
+                                                    chosenSp = candSp
+                                                    chosenMetrics = m
+                                                    break
+                                                } else if (cLines in 14..15 && cFill > chosenFill + 0.12f) {
+                                                    chosenSp = candSp
+                                                    chosenFill = cFill
+                                                    chosenMetrics = m
+                                                }
                                             }
                                         }
+                                        chosenSp
+                                    } else {
+                                        bestSp
                                     }
-                                    chosenSp
-                                } else {
-                                    bestSp
                                 }
-                            }
 
-                            val fallbackMatch = if (tuned15Sp == null) {
-                                searchMaxFont(minSp = 9.0f, maxSp = maxAutoFitCapSp, maxLinesCap = null)
-                            } else {
-                                null
-                            }
+                                val fallbackMatch = if (tuned15Sp == null) {
+                                    searchMaxFont(minSp = 9.0f, maxSp = maxAutoFitCapSp, maxLinesCap = null)
+                                } else {
+                                    null
+                                }
 
-                            val tunedFallbackSp = fallbackMatch?.let { (bestSp, bestMetrics) ->
-                                val (_, bestLines, bestFill) = bestMetrics
-                                if (!isOpeningCeremonialPage && !pageEndsSurah && bestLines >= 6 && bestFill < 0.76f) {
-                                    var chosenSp = bestSp
-                                    var chosenFill = bestFill
-                                    for (stepDown in 1..10) {
-                                        val candSp = (bestSp - stepDown * stepSp).coerceAtLeast(10.0f)
-                                        val (cH, cLines, cFill) = measurePageMetrics(candSp)
-                                        if (cH <= safeMaxHeightPx && cLines >= (bestLines - 1).coerceAtLeast(1)) {
-                                            if (cFill >= 0.76f) {
-                                                chosenSp = candSp
-                                                break
-                                            }
-                                            if (cFill > chosenFill + 0.10f) {
-                                                chosenSp = candSp
-                                                chosenFill = cFill
+                                val tunedFallbackSp = fallbackMatch?.let { (bestSp, bestMetrics) ->
+                                    val (_, bestLines, bestFill) = bestMetrics
+                                    chosenMetrics = bestMetrics
+                                    if (!isOpeningCeremonialPage && !pageEndsSurah && bestLines >= 6 && bestFill < 0.76f) {
+                                        var chosenSp = bestSp
+                                        var chosenFill = bestFill
+                                        for (stepDown in 1..10) {
+                                            val candSp = (bestSp - stepDown * stepSp).coerceAtLeast(10.0f)
+                                            val m = measurePageMetrics(candSp)
+                                            val (cH, cLines, cFill) = m
+                                            if (cH <= safeMaxHeightPx && cLines >= (bestLines - 1).coerceAtLeast(1)) {
+                                                if (cFill >= 0.76f) {
+                                                    chosenSp = candSp
+                                                    chosenMetrics = m
+                                                    break
+                                                }
+                                                if (cFill > chosenFill + 0.10f) {
+                                                    chosenSp = candSp
+                                                    chosenFill = cFill
+                                                    chosenMetrics = m
+                                                }
                                             }
                                         }
+                                        chosenSp
+                                    } else {
+                                        bestSp
                                     }
-                                    chosenSp
-                                } else {
-                                    bestSp
+                                }
+
+                                val finalSp = tuned15Sp ?: (tunedFallbackSp ?: 10.0f)
+                                val finalMetrics = chosenMetrics ?: measurePageMetrics(finalSp)
+                                PageFitCacheValue(finalSp, finalMetrics).also {
+                                    mushafPageFitCache[fitKey] = it
                                 }
                             }
-
-                            tuned15Sp ?: (tunedFallbackSp ?: 10.0f)
                         }
                     }
+                    val autoFittedBaseSp = fitCacheResult.autoFittedBaseSp
 
                     // Apply user's manual enlargement / reduction only when explicitly adjusted
                     val isUserEnlarged = fontSliderOffsetSp > 0f
@@ -4543,19 +4918,16 @@ internal fun MushafPageContent(
                         }
                     }
                     val isOpeningCeremonialPage = (pageNumber == 1 || pageNumber == 2)
-                    val inlineContentMap = remember(displayFontSp, isNightMode, currentRubInHizb, juzNumber) {
-                        mushafInlineContent(
+                    val cachedInlineMaps = remember(displayFontSp, isNightMode, currentRubInHizb, juzNumber) {
+                        getCachedMushafInlineMaps(
                             fontSizeSp = displayFontSp,
                             isNightMode = isNightMode,
                             rubInHizb = currentRubInHizb,
                             juzNumber = juzNumber
                         )
                     }
-                    val strokePlaceholderInlineMap = remember(inlineContentMap) {
-                        inlineContentMap.mapValues { (_, content) ->
-                            InlineTextContent(content.placeholder) { _ -> }
-                        }
-                    }
+                    val inlineContentMap = cachedInlineMaps.inlineMap
+                    val strokePlaceholderInlineMap = cachedInlineMaps.strokePlaceholderMap
 
                     val baseWrapStyle = remember(displayFontSp, effectiveLineHeightSp) {
                         TextStyle(
@@ -4574,16 +4946,147 @@ internal fun MushafPageContent(
                         )
                     }
 
-                    val renderEntries = remember(
+                    // Base justified line layout cached per (pageNumber, font, geometry, theme) — independent of selection/bookmark/audio changes.
+                    val baseRenderData = remember(
                         pageNumber,
                         surahGroups,
                         textWrapWidthPx,
-                        textColor,
-                        divineNameColor,
-                        waqfMarkColor,
-                        verseNumberInnerColor,
+                        availableHeightPx,
                         isNightMode,
-                        displayFontSp,
+                        displayFontSp
+                    ) {
+                        val layoutCacheKey = if (availableWidthPx > 0 && availableHeightPx > 0) {
+                            PageBaseRenderCacheKey(
+                                pageNumber = pageNumber,
+                                displayFontSp = displayFontSp,
+                                textWrapWidthPx = textWrapWidthPx,
+                                availableHeightPx = availableHeightPx,
+                                isNightMode = isNightMode
+                            )
+                        } else null
+
+                        val cached = layoutCacheKey?.let { mushafPageBaseRenderCache[it] }
+                        if (cached != null) {
+                            cached
+                        } else {
+                            val entries = mutableListOf<MushafRenderEntry>()
+                            surahGroups.forEach { (firstV, groupVerses) ->
+                                if (firstV.ayahNumber == 1) {
+                                    entries.add(MushafRenderEntry.SurahHeader(firstV))
+                                    if (firstV.surahNumber != 1 && firstV.surahNumber != 9) {
+                                        val basmalahAnnotated = buildAnnotatedString {
+                                            appendShamarlyColoredQuranText(
+                                                rawText = "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ",
+                                                baseTextColor = if (isNightMode) GoldAccent else Color(0xFF0F5257),
+                                                divineNameColor = divineNameColor,
+                                                waqfColor = waqfMarkColor,
+                                                bgHighlight = Color.Transparent,
+                                                fontSizeSp = displayFontSp
+                                            )
+                                        }
+                                        entries.add(MushafRenderEntry.BasmalahLine(basmalahAnnotated))
+                                    }
+                                }
+
+                                val annotatedGroupText = buildMushafGroupAnnotatedText(
+                                    groupVerses = groupVerses,
+                                    fontSizeSp = displayFontSp,
+                                    textColor = textColor,
+                                    divineNameColor = divineNameColor,
+                                    waqfMarkColor = waqfMarkColor,
+                                    isNightMode = isNightMode,
+                                    includeInteractiveAnnotations = true
+                                )
+
+                                if (availableWidthPx <= 0) {
+                                    entries.add(
+                                        MushafRenderEntry.QuranVerseLine(
+                                            text = annotatedGroupText,
+                                            groupVerses = groupVerses,
+                                            centerShortEnd = isOpeningCeremonialPage
+                                        )
+                                    )
+                                } else {
+                                    val groupPlaceholders = extractInlinePlaceholdersForFont(annotatedGroupText, displayFontSp)
+                                    val wrappedLayout = textMeasurer.measure(
+                                        text = annotatedGroupText,
+                                        style = baseWrapStyle,
+                                        placeholders = groupPlaceholders,
+                                        constraints = Constraints(maxWidth = textWrapWidthPx)
+                                    )
+                                    val lastVerseInGroup = groupVerses.lastOrNull()
+                                    val totalSurahAyahs = lastVerseInGroup?.let {
+                                        QuranDataHelper.getSurahByNumber(it.surahNumber)?.totalAyahs
+                                    } ?: Int.MAX_VALUE
+                                    val endsSurah = lastVerseInGroup != null && lastVerseInGroup.ayahNumber >= totalSurahAyahs
+
+                                    val totalWrappedLines = wrappedLayout.lineCount
+                                    val targetLineW = (textWrapWidthPx - 2).toFloat().coerceAtLeast(80f)
+                                    val maxAllowedW = textWrapWidthPx.toFloat()
+
+                                    for (lineIdx in 0 until totalWrappedLines) {
+                                        var lStart = wrappedLayout.getLineStart(lineIdx).coerceIn(0, annotatedGroupText.length)
+                                        var lEnd = wrappedLayout.getLineEnd(lineIdx, visibleEnd = true).coerceIn(lStart, annotatedGroupText.length)
+                                        val rawGroupStr = annotatedGroupText.text
+                                        while (lStart < lEnd && rawGroupStr[lStart] == ' ') lStart++
+                                        while (lEnd > lStart && rawGroupStr[lEnd - 1] == ' ') lEnd--
+
+                                        if (lEnd > lStart) {
+                                            val slicedLine = annotatedGroupText.subSequence(lStart, lEnd)
+                                            val isLastLineOfGroup = (lineIdx == totalWrappedLines - 1)
+                                            val naturalW = (wrappedLayout.getLineRight(lineIdx) - wrappedLayout.getLineLeft(lineIdx)).coerceAtLeast(0f)
+                                            val shouldJustifyLine = if (isOpeningCeremonialPage) {
+                                                false
+                                            } else {
+                                                when {
+                                                    !isLastLineOfGroup -> true
+                                                    !endsSurah -> naturalW >= textWrapWidthPx * 0.50f
+                                                    else -> naturalW >= textWrapWidthPx * 0.62f
+                                                }
+                                            }
+                                            val (justifiedLine, measuredNatW) = buildJustifiedMushafLine(
+                                                lineBase = slicedLine,
+                                                targetWidthPx = targetLineW,
+                                                maxAllowableWidthPx = maxAllowedW,
+                                                singleLineStyle = baseWrapStyle,
+                                                inlineContentMap = inlineContentMap,
+                                                textMeasurer = textMeasurer,
+                                                density = density,
+                                                shouldJustify = shouldJustifyLine
+                                            )
+                                            val centerShortEnd = isOpeningCeremonialPage || (
+                                                isLastLineOfGroup && endsSurah && !shouldJustifyLine &&
+                                                    measuredNatW < textWrapWidthPx * 0.45f
+                                                )
+                                            entries.add(
+                                                MushafRenderEntry.QuranVerseLine(
+                                                    text = justifiedLine,
+                                                    groupVerses = groupVerses,
+                                                    centerShortEnd = centerShortEnd
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            val computedMetrics = when {
+                                availableWidthPx <= 0 || availableHeightPx <= 0 -> Triple(0, 0, 1f)
+                                fontSliderOffsetSp == 0f -> fitCacheResult.metrics
+                                else -> measurePageMetrics(displayFontSp)
+                            }
+                            PageBaseRenderCacheValue(entries, computedMetrics).also {
+                                if (layoutCacheKey != null) {
+                                    mushafPageBaseRenderCache[layoutCacheKey] = it
+                                }
+                            }
+                        }
+                    }
+
+                    // Overlay transient highlights (bookmark, memorized, reading focus, active audio word) with zero re-wrapping.
+                    val renderEntries = remember(
+                        baseRenderData,
+                        verses,
+                        isNightMode,
                         bookmarkedSurah,
                         bookmarkedAyah,
                         memorizedAyahKeys,
@@ -4592,123 +5095,21 @@ internal fun MushafPageContent(
                         activeWordKey,
                         activeWordHighlightColor
                     ) {
-                        val entries = mutableListOf<MushafRenderEntry>()
-                        surahGroups.forEach { (firstV, groupVerses) ->
-                            if (firstV.ayahNumber == 1) {
-                                entries.add(MushafRenderEntry.SurahHeader(firstV))
-                                if (firstV.surahNumber != 1 && firstV.surahNumber != 9) {
-                                    val basmalahAnnotated = buildAnnotatedString {
-                                        appendShamarlyColoredQuranText(
-                                            rawText = "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ",
-                                            baseTextColor = if (isNightMode) GoldAccent else Color(0xFF0F5257),
-                                            divineNameColor = divineNameColor,
-                                            waqfColor = waqfMarkColor,
-                                            bgHighlight = Color.Transparent,
-                                            fontSizeSp = displayFontSp
-                                        )
-                                    }
-                                    entries.add(MushafRenderEntry.BasmalahLine(basmalahAnnotated))
-                                }
-                            }
-
-                            val annotatedGroupText = buildMushafGroupAnnotatedText(
-                                groupVerses = groupVerses,
-                                fontSizeSp = displayFontSp,
-                                textColor = textColor,
-                                divineNameColor = divineNameColor,
-                                waqfMarkColor = waqfMarkColor,
-                                isNightMode = isNightMode,
-                                bookmarkedSurah = bookmarkedSurah,
-                                bookmarkedAyah = bookmarkedAyah,
-                                memorizedAyahKeys = memorizedAyahKeys,
-                                focusedReadingVerseKey = focusedReadingVerseKey,
-                                selectedVerse = selectedVerse,
-                                activeWordKey = activeWordKey,
-                                activeWordHighlightColor = activeWordHighlightColor,
-                                includeInteractiveAnnotations = true
-                            )
-
-                            if (availableWidthPx <= 0) {
-                                entries.add(
-                                    MushafRenderEntry.QuranVerseLine(
-                                        text = annotatedGroupText,
-                                        groupVerses = groupVerses,
-                                        centerShortEnd = isOpeningCeremonialPage
-                                    )
-                                )
-                            } else {
-                                val groupPlaceholders = extractInlinePlaceholdersForFont(annotatedGroupText, displayFontSp)
-                                val wrappedLayout = textMeasurer.measure(
-                                    text = annotatedGroupText,
-                                    style = baseWrapStyle,
-                                    placeholders = groupPlaceholders,
-                                    constraints = Constraints(maxWidth = textWrapWidthPx)
-                                )
-                                val lastVerseInGroup = groupVerses.lastOrNull()
-                                val totalSurahAyahs = lastVerseInGroup?.let {
-                                    QuranDataHelper.getSurahByNumber(it.surahNumber)?.totalAyahs
-                                } ?: Int.MAX_VALUE
-                                val endsSurah = lastVerseInGroup != null && lastVerseInGroup.ayahNumber >= totalSurahAyahs
-
-                                val totalWrappedLines = wrappedLayout.lineCount
-                                val targetLineW = (textWrapWidthPx - 2).toFloat().coerceAtLeast(80f)
-                                val maxAllowedW = textWrapWidthPx.toFloat()
-
-                                for (lineIdx in 0 until totalWrappedLines) {
-                                    var lStart = wrappedLayout.getLineStart(lineIdx).coerceIn(0, annotatedGroupText.length)
-                                    var lEnd = wrappedLayout.getLineEnd(lineIdx, visibleEnd = true).coerceIn(lStart, annotatedGroupText.length)
-                                    val rawGroupStr = annotatedGroupText.text
-                                    while (lStart < lEnd && rawGroupStr[lStart] == ' ') lStart++
-                                    while (lEnd > lStart && rawGroupStr[lEnd - 1] == ' ') lEnd--
-
-                                    if (lEnd > lStart) {
-                                        val slicedLine = annotatedGroupText.subSequence(lStart, lEnd)
-                                        val isLastLineOfGroup = (lineIdx == totalWrappedLines - 1)
-                                        val naturalW = (wrappedLayout.getLineRight(lineIdx) - wrappedLayout.getLineLeft(lineIdx)).coerceAtLeast(0f)
-                                        val shouldJustifyLine = if (isOpeningCeremonialPage) {
-                                            false
-                                        } else {
-                                            when {
-                                                !isLastLineOfGroup -> true
-                                                !endsSurah -> naturalW >= textWrapWidthPx * 0.50f
-                                                else -> naturalW >= textWrapWidthPx * 0.62f
-                                            }
-                                        }
-                                        val (justifiedLine, measuredNatW) = buildJustifiedMushafLine(
-                                            lineBase = slicedLine,
-                                            targetWidthPx = targetLineW,
-                                            maxAllowableWidthPx = maxAllowedW,
-                                            singleLineStyle = baseWrapStyle,
-                                            inlineContentMap = inlineContentMap,
-                                            textMeasurer = textMeasurer,
-                                            density = density,
-                                            shouldJustify = shouldJustifyLine
-                                        )
-                                        val centerShortEnd = isOpeningCeremonialPage || (
-                                            isLastLineOfGroup && endsSurah && !shouldJustifyLine &&
-                                                measuredNatW < textWrapWidthPx * 0.45f
-                                            )
-                                        entries.add(
-                                            MushafRenderEntry.QuranVerseLine(
-                                                text = justifiedLine,
-                                                groupVerses = groupVerses,
-                                                centerShortEnd = centerShortEnd
-                                            )
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        entries
+                        applyInteractiveHighlightsToEntries(
+                            baseEntries = baseRenderData.entries,
+                            versesOnPage = verses,
+                            isNightMode = isNightMode,
+                            bookmarkedSurah = bookmarkedSurah,
+                            bookmarkedAyah = bookmarkedAyah,
+                            memorizedAyahKeys = memorizedAyahKeys,
+                            focusedReadingVerseKey = focusedReadingVerseKey,
+                            selectedVerse = selectedVerse,
+                            activeWordKey = activeWordKey,
+                            activeWordHighlightColor = activeWordHighlightColor
+                        )
                     }
 
-                    val displayMetrics = remember(displayFontSp, textWrapWidthPx, availableHeightPx, surahGroups, effectiveSurahBannerPx) {
-                        if (availableWidthPx > 0 && availableHeightPx > 0) {
-                            measurePageMetrics(displayFontSp)
-                        } else {
-                            Triple(0, 0, 1f)
-                        }
-                    }
+                    val displayMetrics = baseRenderData.displayMetrics
 
                     // Default mode: vertical scroll completely disabled (15-line fixed page).
                     // Vertical scroll activates ONLY when the user manually enlarges font beyond viewport capacity.
@@ -4773,9 +5174,7 @@ internal fun MushafPageContent(
                                                 )
                                             )
                                         }
-                                        val basmalahStrokeText = remember(entry.text) {
-                                            stripBackgroundsForStrokeOverlay(entry.text)
-                                        }
+                                        val basmalahStrokeText = entry.strokeText
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -4814,9 +5213,7 @@ internal fun MushafPageContent(
                                                 )
                                             )
                                         }
-                                        val strokeOverlayText = remember(entry.text) {
-                                            stripBackgroundsForStrokeOverlay(entry.text)
-                                        }
+                                        val strokeOverlayText = entry.strokeText
 
                                         Box(
                                             modifier = Modifier

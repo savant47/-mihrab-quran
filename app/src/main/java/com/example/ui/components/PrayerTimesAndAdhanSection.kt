@@ -202,7 +202,7 @@ fun PrayerTimesAndAdhanCard(
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {
                         Text(
-                            text = "مواقيت الصلاة والأذان (٥ فروض)",
+                            text = "مواقيت الصلاة والأذان",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = GoldAccent

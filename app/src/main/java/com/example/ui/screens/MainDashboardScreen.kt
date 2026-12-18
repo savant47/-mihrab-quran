@@ -184,8 +184,12 @@ fun MainDashboardScreen(
     var selectedHistorySubTab by remember { mutableIntStateOf(0) } // 0: قراءات المصحف, 1: رسائل وأدعية الفتح
 
     var selectedBottomTab by remember { mutableIntStateOf(0) } // 0: الورد, 1: المصحف, 2: مواقيت الصلاة والقبلة, 3: السجل
+    val dashboardScope = rememberCoroutineScope()
     val quranPrefs = remember { context.getSharedPreferences("quran_reader_prefs", Context.MODE_PRIVATE) }
     var quranTargetPage by remember { mutableIntStateOf(activeTrack.currentPage) }
+    var historyJumpTargetPage by remember { mutableStateOf<Int?>(null) }
+    var historyJumpFocusKey by remember { mutableStateOf<String?>(null) }
+    var historyJumpNonce by remember { mutableIntStateOf(0) }
 
     var lastReadPage by remember(activeTrack) { mutableIntStateOf(activeTrack.currentPage) }
     var lastReadSurah by remember(activeTrack) { mutableStateOf(activeTrack.currentSurah) }
@@ -199,13 +203,19 @@ fun MainDashboardScreen(
     }
 
     LaunchedEffect(selectedBottomTab, activeTrack.trackId, activeTrack.currentPage, activeTrack.currentSurah, activeTrack.currentAyah) {
+        if (selectedBottomTab != 1) {
+            historyJumpTargetPage = null
+            historyJumpFocusKey = null
+        }
         if (activeTrack.isFixedSurahWerd) {
             val fixedPage = activeTrack.fixedSurahStartPage.coerceIn(1, 604)
             val fixedSurah = activeTrack.fixedSurahName.ifBlank { activeTrack.currentSurah }
             lastReadPage = fixedPage
             lastReadSurah = fixedSurah
             lastReadAyah = 1
-            quranTargetPage = fixedPage
+            if (historyJumpTargetPage == null) {
+                quranTargetPage = fixedPage
+            }
         } else {
             val tId = activeTrack.trackId
             val authoritativePage = activeTrack.currentPage.coerceIn(1, 604)
@@ -214,7 +224,9 @@ fun MainDashboardScreen(
             lastReadPage = authoritativePage
             lastReadSurah = authoritativeSurah
             lastReadAyah = authoritativeAyah
-            quranTargetPage = authoritativePage
+            if (historyJumpTargetPage == null) {
+                quranTargetPage = authoritativePage
+            }
             localStorage.syncTrackToQuranReaderPrefs(
                 trackId = tId,
                 surah = authoritativeSurah,
@@ -1087,15 +1099,17 @@ fun MainDashboardScreen(
 
                 1 -> {
                     // Embedded Offline Mus-haf Reader Tab (with Full-Screen Toggle & Auto-Save on Exit)
-                    val effectiveInitialPage = if (activeTrack.isFixedSurahWerd) {
-                        activeTrack.fixedSurahStartPage.coerceIn(1, 604)
+                    val effectiveInitialPage = (historyJumpTargetPage ?: if (activeTrack.isFixedSurahWerd) {
+                        activeTrack.fixedSurahStartPage
                     } else {
-                        activeTrack.currentPage.coerceIn(1, 604)
-                    }
+                        activeTrack.currentPage
+                    }).coerceIn(1, 604)
                     QuranReaderScreen(
                         activeTrackId = activeTrack.trackId,
                         activeTrackName = activeTrack.trackName,
                         initialPage = effectiveInitialPage,
+                        externalJumpNonce = historyJumpNonce,
+                        externalFocusVerseKey = historyJumpFocusKey,
                         isFixedSurahWerd = activeTrack.isFixedSurahWerd,
                         isFullScreen = isMushafFullScreen,
                         onToggleFullScreen = { full -> isMushafFullScreen = full },
@@ -1135,8 +1149,34 @@ fun MainDashboardScreen(
                         readingLogs = readingLogs,
                         spiritualMessages = spiritualMessages,
                         onResumeReadingAtLastStop = {
+                            historyJumpTargetPage = null
+                            historyJumpFocusKey = null
                             quranTargetPage = lastReadPage
                             selectedBottomTab = 1
+                        },
+                        onOpenHistoryEntry = { log ->
+                            dashboardScope.launch {
+                                val (targetPage, focusKey) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    com.example.data.OfflineQuranDatabase.ensureLoaded(context)
+                                    val verse = com.example.data.OfflineQuranDatabase.getVerseBySurahName(
+                                        context = context,
+                                        surahNameAr = log.surah,
+                                        ayahNumber = log.ayah
+                                    )
+                                    if (verse != null) {
+                                        verse.page.coerceIn(1, 604) to "${verse.surahNumber}:${verse.ayahNumber}"
+                                    } else {
+                                        val fallbackPage = QuranDataHelper.getPageForSurahAndAyah(log.surah, log.ayah).coerceIn(1, 604)
+                                        val surahNum = QuranDataHelper.getSurahByName(log.surah).number
+                                        fallbackPage to "$surahNum:${log.ayah.coerceAtLeast(1)}"
+                                    }
+                                }
+                                quranTargetPage = targetPage
+                                historyJumpTargetPage = targetPage
+                                historyJumpFocusKey = focusKey
+                                historyJumpNonce += 1
+                                selectedBottomTab = 1
+                            }
                         },
                         onOpenBackupDialog = { showBackupDialog = true },
                         onOpenSpiritualMessage = { msg -> activeStartupMessage = msg },

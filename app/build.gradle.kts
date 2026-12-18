@@ -16,9 +16,21 @@ android {
     applicationId = "com.aistudio.applet.qnqkev"
     minSdk = 24
     targetSdk = 36
-    val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
-    versionCode = if (runNumber != null && runNumber > 0) (1000 + runNumber) else 1000
-    versionName = if (runNumber != null && runNumber > 0) "1.0.$runNumber" else "1.0.24"
+    val resolvedVersionCode = providers.gradleProperty("VERSION_CODE")
+      .orElse(providers.environmentVariable("VERSION_CODE"))
+      .orNull
+      ?.trim()
+      ?.toIntOrNull()
+      ?.takeIf { it > 0 }
+      ?: 1028
+    val resolvedVersionName = providers.gradleProperty("VERSION_NAME")
+      .orElse(providers.environmentVariable("VERSION_NAME"))
+      .orNull
+      ?.trim()
+      ?.takeIf { it.isNotEmpty() }
+      ?: "1.0.28"
+    versionCode = resolvedVersionCode
+    versionName = resolvedVersionName
 
     val githubRepo = System.getenv("GITHUB_REPOSITORY")?.takeIf { it.contains("/") } ?: "savant47/-mihrab-quran"
     buildConfigField("String", "GITHUB_UPDATE_REPO", "\"$githubRepo\"")
