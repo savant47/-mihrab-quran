@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import com.example.data.local.AdhkarCustomizationManager
+import com.example.data.local.AppDiagnosticLogger
 import com.example.data.local.UnifiedDhikrItem
 import com.example.ui.components.AddOrEditDhikrDialog
 import com.example.ui.components.ComprehensiveSettingsAndGuideTab
@@ -200,6 +201,17 @@ fun MainDashboardScreen(
         localStorage.consumeStartupMessageForSessionIfNeeded()?.let { msg ->
             activeStartupMessage = msg
         }
+    }
+
+    LaunchedEffect(selectedBottomTab) {
+        val tabName = when (selectedBottomTab) {
+            0 -> "الورد والختمة"
+            1 -> "المصحف الشريف"
+            2 -> "مواقيت الصلاة والقبلة"
+            3 -> "الإعدادات والسجل"
+            else -> "تبويب $selectedBottomTab"
+        }
+        AppDiagnosticLogger.logNav(tabName)
     }
 
     LaunchedEffect(selectedBottomTab, activeTrack.trackId, activeTrack.currentPage, activeTrack.currentSurah, activeTrack.currentAyah) {

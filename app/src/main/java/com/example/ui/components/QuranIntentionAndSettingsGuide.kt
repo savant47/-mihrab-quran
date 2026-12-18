@@ -14,6 +14,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -1323,10 +1324,14 @@ private fun DiagnosticBugLogDialog(
         "ALL" to "الكل (${allLogs.size})",
         "CLICK" to "نقرات",
         "MUSHAF" to "المصحف",
-        "FONT" to "الخط",
+        "NAV" to "تنقل",
+        "PERF" to "أداء",
+        "JANK" to "تقطيع",
+        "LIFECYCLE" to "حياة",
         "AUDIO" to "الصوت",
         "DOWNLOAD" to "التحميل",
-        "ERROR" to "أخطاء"
+        "ERROR" to "أخطاء",
+        "CRASH" to "انهيار"
     )
 
     val filteredLogs = remember(allLogs, selectedCategory) {
@@ -1411,8 +1416,10 @@ private fun DiagnosticBugLogDialog(
 
                 // Category Filter Chips
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     categories.forEach { (catKey, catLabel) ->
                         val isSelected = selectedCategory == catKey
@@ -1421,18 +1428,18 @@ private fun DiagnosticBugLogDialog(
                             color = if (isSelected) EmeraldGreen else Color(0xFFEBE1C9),
                             border = BorderStroke(0.8.dp, if (isSelected) EmeraldGreen else GoldBorder),
                             modifier = Modifier
-                                .weight(1f)
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable { selectedCategory = catKey }
                         ) {
                             Text(
                                 text = catLabel,
-                                fontSize = 9.5.sp,
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = if (isSelected) Color.White else Color(0xFF1A110B),
                                 textAlign = TextAlign.Center,
                                 maxLines = 1,
-                                modifier = Modifier.padding(vertical = 5.dp, horizontal = 2.dp)
+                                softWrap = false,
+                                modifier = Modifier.padding(vertical = 5.dp, horizontal = 9.dp)
                             )
                         }
                     }
@@ -1534,9 +1541,12 @@ private fun DiagnosticBugLogDialog(
                         }
                     } else {
                         filteredLogs.forEach { entry ->
-                            val isError = entry.category == "ERROR"
+                            val isError = entry.category == "ERROR" || entry.category == "CRASH" || entry.category == "JANK"
                             val badgeColor = when (entry.category) {
-                                "ERROR" -> Color(0xFFB91C1C)
+                                "ERROR", "CRASH" -> Color(0xFFB91C1C)
+                                "JANK" -> Color(0xFFC2410C)
+                                "PERF" -> Color(0xFF7C3AED)
+                                "NAV", "LIFECYCLE" -> Color(0xFF0369A1)
                                 "FONT" -> Color(0xFF0F766E)
                                 "DOWNLOAD" -> Color(0xFF1D4ED8)
                                 "AUDIO" -> EmeraldGreen

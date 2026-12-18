@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
 import com.example.audio.ExternalSafAudioStorage
+import com.example.audio.PublicQuranAudioStorage
 import com.example.audio.QuranAudioPlayerManager
 import com.example.data.local.AppDiagnosticLogger
 import com.example.ui.theme.AmiriFontFamily
@@ -53,6 +54,16 @@ fun UpdateAndAudioStorageSettingsContent() {
     }
     var hasExternalFolder by remember {
         mutableStateOf(ExternalSafAudioStorage.getConfiguredTreeUri(context) != null)
+    }
+    var hasPublicAudioPermission by remember {
+        mutableStateOf(PublicQuranAudioStorage.hasPublicReadPermission(context))
+    }
+    val publicAudioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasPublicAudioPermission = granted || PublicQuranAudioStorage.hasPublicReadPermission(context)
+        PublicQuranAudioStorage.invalidateCache()
+        QuranAudioPlayerManager.refreshOfflineStorageStats(context)
     }
     var internalSummary by remember { mutableStateOf(0 to 0L) }
     var deleteSourceAfterVerify by remember { mutableStateOf(true) }
@@ -491,11 +502,8 @@ fun UpdateAndAudioStorageSettingsContent() {
 
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = if (hasExternalFolder) EmeraldGreen.copy(alpha = 0.1f) else Color(0xFFFFF7ED),
-                    border = BorderStroke(
-                        1.dp,
-                        if (hasExternalFolder) EmeraldGreen.copy(alpha = 0.5f) else GoldAccent.copy(alpha = 0.7f)
-                    ),
+                    color = EmeraldGreen.copy(alpha = 0.1f),
+                    border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.5f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -504,19 +512,37 @@ fun UpdateAndAudioStorageSettingsContent() {
                     ) {
                         Text(
                             text = if (hasExternalFolder) {
-                                "📁 المجلد الخارجي النشط: ${configuredFolderLabel ?: "مجلد محدد"}"
+                                "📁 المجلد الخارجي المخصص: ${configuredFolderLabel ?: "مجلد محدد"}"
                             } else {
-                                "⚠️ التخزين الحالي: داخل بيانات التطبيق فقط (غير محمي عند إزالة التثبيت)"
+                                "📁 التخزين الدائم التلقائي: ${PublicQuranAudioStorage.getPublicFolderDisplayPath()} (محمي عند التحديث أو إعادة التثبيت)"
                             },
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp,
-                            color = if (hasExternalFolder) EmeraldGreen else Color(0xFF9A3412)
+                            color = EmeraldGreen
                         )
                         Text(
                             text = "القارئ الحالي: ${downloadStats.downloadedSurahsCount} سورة • ${downloadStats.downloadedAyahsCount} آية ($currentStatsMb)",
                             fontSize = 11.sp,
                             color = Color(0xFF1A110B).copy(alpha = 0.76f)
                         )
+                        if (!hasPublicAudioPermission) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    publicAudioPermissionLauncher.launch(PublicQuranAudioStorage.getRequiredReadPermission())
+                                },
+                                border = BorderStroke(1.dp, GoldAccent),
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "منح إذن قراءة الصوتيات المحفوظة في Music/Mihrabi",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = GoldAccent
+                                )
+                            }
+                        }
                     }
                 }
 

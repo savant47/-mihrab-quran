@@ -14,17 +14,25 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 data class GitHubReleaseInfo(
@@ -92,11 +100,40 @@ object GitHubAppUpdateManager {
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .connectionPool(ConnectionPool(4, 2, TimeUnit.MINUTES))
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
+    }
+
+    private suspend fun <T> executeWithRetry(
+        maxAttempts: Int = 3,
+        operationName: String,
+        block: (attempt: Int) -> T
+    ): T {
+        var lastError: IOException? = null
+        for (attempt in 1..maxAttempts) {
+            try {
+                return block(attempt)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt < maxAttempts) {
+                    AppDiagnosticLogger.logDownload(
+                        "إعادة محاولة الاتصال ($operationName)",
+                        "المحاولة $attempt/$maxAttempts • السبب: ${e.localizedMessage ?: e.javaClass.simpleName}"
+                    )
+                    delay(600L * attempt)
+                }
+            }
+        }
+        throw lastError ?: IOException("Network error during $operationName")
     }
 
     private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
@@ -228,21 +265,23 @@ object GitHubAppUpdateManager {
                     .get()
                     .build()
 
-                val jsonStr = httpClient.newCall(request).execute().use { resp ->
-                    if (resp.code == 404) {
-                        _updateState.value = AppUpdateState.Error(
-                            "لم يتم العثور على إصدارات منشورة في ($repo). تأكد من اسم المستودع ووجود Release."
-                        )
-                        return@launch
+                val jsonStr = executeWithRetry(maxAttempts = 3, operationName = "GitHubReleaseCheck") {
+                    httpClient.newCall(request).execute().use { resp ->
+                        if (resp.code == 404) {
+                            _updateState.value = AppUpdateState.Error(
+                                "لم يتم العثور على إصدارات منشورة في ($repo). تأكد من اسم المستودع ووجود Release."
+                            )
+                            return@use null
+                        }
+                        if (!resp.isSuccessful) {
+                            _updateState.value = AppUpdateState.Error(
+                                "تعذر الاتصال بـ GitHub (رمز ${resp.code}). تحقق من اتصال الإنترنت."
+                            )
+                            return@use null
+                        }
+                        resp.body?.string().orEmpty()
                     }
-                    if (!resp.isSuccessful) {
-                        _updateState.value = AppUpdateState.Error(
-                            "تعذر الاتصال بـ GitHub (رمز ${resp.code}). تحقق من اتصال الإنترنت."
-                        )
-                        return@launch
-                    }
-                    resp.body?.string().orEmpty()
-                }
+                } ?: return@launch
 
                 val root = JSONObject(jsonStr)
                 val tagName = root.optString("tag_name", "").trim()
@@ -284,15 +323,17 @@ object GitHubAppUpdateManager {
                             .header("User-Agent", "MihrabiQuranAndroid/${installed.versionName}")
                             .get()
                             .build()
-                        httpClient.newCall(vReq).execute().use { vResp ->
-                            if (vResp.isSuccessful) {
-                                val vBody = vResp.body?.string().orEmpty()
-                                if (vBody.isNotBlank()) {
-                                    val vJson = JSONObject(vBody)
-                                    val parsedCode = vJson.optInt("versionCode", -1)
-                                    if (parsedCode > 0) remoteCode = parsedCode
-                                    val parsedName = vJson.optString("versionName", "")
-                                    if (parsedName.isNotBlank()) remoteVerName = parsedName
+                        executeWithRetry(maxAttempts = 2, operationName = "VersionJsonFetch") {
+                            httpClient.newCall(vReq).execute().use { vResp ->
+                                if (vResp.isSuccessful) {
+                                    val vBody = vResp.body?.string().orEmpty()
+                                    if (vBody.isNotBlank()) {
+                                        val vJson = JSONObject(vBody)
+                                        val parsedCode = vJson.optInt("versionCode", -1)
+                                        if (parsedCode > 0) remoteCode = parsedCode
+                                        val parsedName = vJson.optString("versionName", "")
+                                        if (parsedName.isNotBlank()) remoteVerName = parsedName
+                                    }
                                 }
                             }
                         }
@@ -360,56 +401,80 @@ object GitHubAppUpdateManager {
         val finalApk = File(updatesDir, "Mihrabi-update.apk")
         val tmpApk = File(updatesDir, "Mihrabi-update.apk.tmp")
 
+        val startTimestampMs = System.currentTimeMillis()
+        val startTimeStr = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(startTimestampMs))
         _updateState.value = AppUpdateState.Downloading(
             release = release,
             downloadedBytes = 0L,
             totalBytes = release.apkSizeBytes
         )
-        AppDiagnosticLogger.logDownload("بدء تحميل تحديث التطبيق", "${release.tagName} • ${release.apkFileName}")
+        AppDiagnosticLogger.logDownload(
+            "بدء تحميل تحديث APK",
+            "${release.tagName} • ${release.apkFileName} • البدء: $startTimeStr • الحجم المتوقع: ${release.apkSizeBytes / 1024} KB • المسار: ${finalApk.absolutePath}"
+        )
 
         activeJob = scope.launch {
             try {
-                if (tmpApk.exists()) tmpApk.delete()
-                val req = Request.Builder()
-                    .url(release.apkDownloadUrl)
-                    .header("User-Agent", "MihrabiQuranAndroid")
-                    .get()
-                    .build()
+                var responseCode = 0
+                var finalHost = ""
+                var downloadedBytesFinal = 0L
 
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        _updateState.value = AppUpdateState.Error(
-                            "فشل تحميل ملف التحديث (رمز ${resp.code}). جرب التحميل من المتصفح."
-                        )
-                        return@launch
-                    }
-                    val body = resp.body ?: run {
-                        _updateState.value = AppUpdateState.Error("ملف التحديث فارغ من الخادم.")
-                        return@launch
-                    }
-                    val totalBytes = body.contentLength().takeIf { it > 0L } ?: release.apkSizeBytes
-                    var downloaded = 0L
-                    var lastReportTime = 0L
+                executeWithRetry(maxAttempts = 3, operationName = "ApkDownload") { attempt ->
+                    ensureActive()
+                    if (tmpApk.exists()) tmpApk.delete()
+                    val req = Request.Builder()
+                        .url(release.apkDownloadUrl)
+                        .header("User-Agent", "MihrabiQuranAndroid")
+                        .header("Accept-Encoding", "identity")
+                        .get()
+                        .build()
 
-                    body.byteStream().use { input ->
-                        FileOutputStream(tmpApk).use { output ->
-                            val buffer = ByteArray(32 * 1024)
-                            var read: Int
-                            while (input.read(buffer).also { read = it } != -1) {
-                                ensureActive()
-                                output.write(buffer, 0, read)
-                                downloaded += read
-                                val now = System.currentTimeMillis()
-                                if (now - lastReportTime >= 120L || downloaded == totalBytes) {
-                                    lastReportTime = now
-                                    _updateState.value = AppUpdateState.Downloading(
-                                        release = release,
-                                        downloadedBytes = downloaded,
-                                        totalBytes = totalBytes
-                                    )
+                    httpClient.newCall(req).execute().use { resp ->
+                        responseCode = resp.code
+                        finalHost = resp.request.url.host
+                        if (!resp.isSuccessful) {
+                            throw IOException("HTTP ${resp.code} from $finalHost")
+                        }
+                        val body = resp.body ?: throw IOException("Empty response body from $finalHost")
+                        val totalBytes = body.contentLength().takeIf { it > 0L } ?: release.apkSizeBytes
+                        var downloaded = 0L
+                        var lastReportTime = 0L
+                        var lastReportedPercent = -1
+
+                        body.byteStream().use { input ->
+                            BufferedOutputStream(FileOutputStream(tmpApk), 128 * 1024).use { output ->
+                                val buffer = ByteArray(128 * 1024)
+                                var read: Int
+                                while (input.read(buffer).also { read = it } != -1) {
+                                    ensureActive()
+                                    output.write(buffer, 0, read)
+                                    downloaded += read
+                                    val now = System.currentTimeMillis()
+                                    val currentPercent = if (totalBytes > 0L) {
+                                        ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                    } else -1
+                                    val shouldEmit = downloaded == totalBytes ||
+                                        (now - lastReportTime >= 200L && currentPercent != lastReportedPercent) ||
+                                        (now - lastReportTime >= 500L)
+                                    if (shouldEmit) {
+                                        lastReportTime = now
+                                        lastReportedPercent = currentPercent
+                                        _updateState.value = AppUpdateState.Downloading(
+                                            release = release,
+                                            downloadedBytes = downloaded,
+                                            totalBytes = totalBytes
+                                        )
+                                    }
                                 }
+                                output.flush()
                             }
-                            output.flush()
+                        }
+                        downloadedBytesFinal = downloaded
+                        if (attempt > 1) {
+                            AppDiagnosticLogger.logDownload(
+                                "نجاح التحميل بعد إعادة المحاولة ($attempt)",
+                                "HTTP $responseCode • المضيف: $finalHost"
+                            )
                         }
                     }
                 }
@@ -431,7 +496,20 @@ object GitHubAppUpdateManager {
                     tmpApk.delete()
                 }
 
-                AppDiagnosticLogger.logDownload("اكتمال تحميل APK التحديث", "${finalApk.length() / (1024 * 1024)} MB")
+                val elapsedMs = (System.currentTimeMillis() - startTimestampMs).coerceAtLeast(1L)
+                val elapsedSec = elapsedMs / 1000.0
+                val finalSize = finalApk.length().coerceAtLeast(downloadedBytesFinal)
+                val speedKbps = (finalSize / 1024.0) / elapsedSec
+                val speedText = if (speedKbps >= 1024.0) {
+                    String.format(Locale.US, "%.2f MB/s", speedKbps / 1024.0)
+                } else {
+                    String.format(Locale.US, "%.1f KB/s", speedKbps)
+                }
+                val finishTimeStr = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+                AppDiagnosticLogger.logDownload(
+                    "اكتمال تحميل APK التحديث",
+                    "الحجم: ${String.format(Locale.US, "%.2f", finalSize / (1024.0 * 1024.0))} MB • المدة: ${String.format(Locale.US, "%.1f", elapsedSec)}s • السرعة: $speedText • HTTP $responseCode ($finalHost) • الانتهاء: $finishTimeStr • المسار: ${finalApk.absolutePath}"
+                )
                 _updateState.value = AppUpdateState.ReadyToInstall(release = release, apkFile = finalApk)
                 launchApkInstaller(appCtx, finalApk)
             } catch (e: CancellationException) {

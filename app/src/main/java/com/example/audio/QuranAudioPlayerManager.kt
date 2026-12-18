@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -312,6 +313,9 @@ object QuranAudioPlayerManager {
         if (ExternalSafAudioStorage.hasValidExternalFile(context, reciterId, fileName)) {
             return true
         }
+        if (PublicQuranAudioStorage.hasValidPublicFile(context, reciterId, fileName)) {
+            return true
+        }
         val f = File(getReciterOfflineDir(context, reciterId), fileName)
         return f.exists() && f.length() > MIN_VALID_AUDIO_BYTES
     }
@@ -355,14 +359,17 @@ object QuranAudioPlayerManager {
     fun refreshOfflineStorageStats(context: Context, reciter: QuranReciter = _playbackState.value.selectedReciter) {
         val appCtx = context.applicationContext
         val (extSurahs, extAyahs, extBytes) = ExternalSafAudioStorage.scanExternalStats(appCtx, reciter.id, forceRefresh = true)
+        val (pubSurahs, pubAyahs, pubBytes) = PublicQuranAudioStorage.scanPublicStats(appCtx, reciter.id, forceRefresh = true)
         val dir = getReciterOfflineDir(appCtx, reciter.id)
         val files = dir.listFiles().orEmpty()
-        var totalBytes = extBytes
-        var surahsCount = extSurahs
-        var ayahsCount = extAyahs
+        var totalBytes = extBytes + pubBytes
+        var surahsCount = extSurahs + pubSurahs
+        var ayahsCount = extAyahs + pubAyahs
         for (f in files) {
             if (f.isFile && !f.name.endsWith(".tmp") && f.length() > MIN_VALID_AUDIO_BYTES) {
-                if (!ExternalSafAudioStorage.hasValidExternalFile(appCtx, reciter.id, f.name)) {
+                val inExt = ExternalSafAudioStorage.hasValidExternalFile(appCtx, reciter.id, f.name)
+                val inPub = PublicQuranAudioStorage.hasValidPublicFile(appCtx, reciter.id, f.name)
+                if (!inExt && !inPub) {
                     totalBytes += f.length()
                     if (f.name.startsWith("surah_")) surahsCount++
                     else if (f.name.startsWith("ayah_")) ayahsCount++
@@ -629,9 +636,14 @@ object QuranAudioPlayerManager {
             val totalSurahs = 114
             var completed = 0
 
+            val targetPathDesc = if (ExternalSafAudioStorage.getConfiguredTreeUri(appCtx) != null) {
+                "SAF External Folder"
+            } else {
+                PublicQuranAudioStorage.getPublicFolderDisplayPath(reciter.id)
+            }
             AppDiagnosticLogger.logDownload(
                 "بدء تحميل المصحف كاملاً (114 سورة)",
-                "القارئ: ${reciter.nameAr}"
+                "القارئ: ${reciter.nameAr} • المسار الدائم: $targetPathDesc"
             )
 
             _downloadState.value = _downloadState.value.copy(
@@ -727,8 +739,9 @@ object QuranAudioPlayerManager {
         val appCtx = context.applicationContext
         cancelActiveDownload(silent = true)
         val extDeleted = ExternalSafAudioStorage.deleteAllExternalFilesForReciter(appCtx, reciter.id)
+        val pubDeleted = PublicQuranAudioStorage.deleteAllPublicFilesForReciter(appCtx, reciter.id)
         val dir = getReciterOfflineDir(appCtx, reciter.id)
-        var deletedCount = extDeleted
+        var deletedCount = extDeleted + pubDeleted
         dir.listFiles()?.forEach { f ->
             if (f.isFile && f.delete()) {
                 deletedCount++
@@ -753,11 +766,7 @@ object QuranAudioPlayerManager {
         }
         val useExternalSaf = ExternalSafAudioStorage.getConfiguredTreeUri(context) != null
         val targetFile = File(getReciterOfflineDir(context, reciterId), fileName)
-        val tempDir = if (useExternalSaf) {
-            File(context.cacheDir, "audio_dl_tmp").apply { if (!exists()) mkdirs() }
-        } else {
-            targetFile.parentFile
-        }
+        val tempDir = File(context.cacheDir, "audio_dl_tmp").apply { if (!exists()) mkdirs() }
         val tempFile = File(tempDir, "${reciterId}_${fileName}.tmp")
         var connection: HttpURLConnection? = null
         return try {
@@ -768,13 +777,14 @@ object QuranAudioPlayerManager {
                 instanceFollowRedirects = true
                 requestMethod = "GET"
                 setRequestProperty("User-Agent", "MihrabiQuranAndroid/1.0")
+                setRequestProperty("Accept-Encoding", "identity")
             }
             connection.connect()
             val code = connection.responseCode
             if (code in 200..299) {
                 connection.inputStream.use { input ->
-                    FileOutputStream(tempFile).use { output ->
-                        val buffer = ByteArray(16 * 1024)
+                    BufferedOutputStream(FileOutputStream(tempFile), 64 * 1024).use { output ->
+                        val buffer = ByteArray(64 * 1024)
                         var bytesRead: Int
                         while (input.read(buffer).also { bytesRead = it } != -1) {
                             output.write(buffer, 0, bytesRead)
@@ -788,15 +798,24 @@ object QuranAudioPlayerManager {
                             ExternalSafAudioStorage.writeStreamToExternalFile(context, reciterId, fileName, input)
                         }
                         tempFile.delete()
-                        if (writtenToSaf) {
+                        writtenToSaf
+                    } else {
+                        val writtenToPublic = tempFile.inputStream().use { input ->
+                            PublicQuranAudioStorage.writeStreamToPublicAudio(context, reciterId, fileName, input)
+                        }
+                        if (writtenToPublic) {
+                            tempFile.delete()
                             true
                         } else {
-                            false
+                            // Fallback to internal storage only if public storage write is unavailable
+                            if (targetFile.exists()) targetFile.delete()
+                            val moved = tempFile.renameTo(targetFile)
+                            if (!moved) {
+                                tempFile.copyTo(targetFile, overwrite = true)
+                                tempFile.delete()
+                            }
+                            targetFile.exists() && targetFile.length() > MIN_VALID_AUDIO_BYTES
                         }
-                    } else {
-                        if (targetFile.exists()) targetFile.delete()
-                        tempFile.renameTo(targetFile)
-                        true
                     }
                 } else {
                     tempFile.delete()
@@ -829,7 +848,7 @@ object QuranAudioPlayerManager {
         fileName: String,
         onlineUrl: String
     ): Pair<Boolean, Boolean> {
-        // Returns Pair(isPlayingOffline, isExternalSaf)
+        // Returns Pair(isPlayingOffline, isExternalOrPublicContentUri)
         val safUri = ExternalSafAudioStorage.getExternalAudioUri(context, reciterId, fileName)
         if (safUri != null) {
             try {
@@ -842,6 +861,26 @@ object QuranAudioPlayerManager {
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "SAF audio open failed for $fileName: ${e.message}")
+            }
+        }
+
+        val publicEntry = PublicQuranAudioStorage.getPublicAudioEntry(context, reciterId, fileName)
+        if (publicEntry != null) {
+            try {
+                if (publicEntry.uri != null) {
+                    val pfd = context.contentResolver.openFileDescriptor(publicEntry.uri, "r")
+                    if (pfd != null) {
+                        pfd.use { descriptor ->
+                            mp.setDataSource(descriptor.fileDescriptor)
+                        }
+                        return true to true
+                    }
+                } else if (publicEntry.file != null && publicEntry.file.exists() && publicEntry.file.length() > MIN_VALID_AUDIO_BYTES) {
+                    mp.setDataSource(publicEntry.file.absolutePath)
+                    return true to false
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Public audio open failed for $fileName: ${e.message}")
             }
         }
 
@@ -926,7 +965,9 @@ object QuranAudioPlayerManager {
                 Log.w(TAG, "Ayah playback error ($what/$extra), falling back to full surah")
                 if (usedSaf) {
                     ExternalSafAudioStorage.deleteExternalFileIfExists(appCtx, reciter.id, ayahFileName)
+                    PublicQuranAudioStorage.deletePublicFileIfExists(appCtx, reciter.id, ayahFileName)
                 } else if (usedOffline) {
+                    PublicQuranAudioStorage.deletePublicFileIfExists(appCtx, reciter.id, ayahFileName)
                     getOfflineAyahFile(appCtx, reciter.id, surahNumber, ayahNumber).delete()
                 }
                 playFullSurahFromMp3Quran(appCtx, surahNumber, surahNameAr, page)
@@ -1022,7 +1063,9 @@ object QuranAudioPlayerManager {
             mp.setOnErrorListener { _, what, extra ->
                 if (usedSaf) {
                     ExternalSafAudioStorage.deleteExternalFileIfExists(appCtx, reciter.id, surahFileName)
+                    PublicQuranAudioStorage.deletePublicFileIfExists(appCtx, reciter.id, surahFileName)
                 } else if (usedOffline) {
+                    PublicQuranAudioStorage.deletePublicFileIfExists(appCtx, reciter.id, surahFileName)
                     getOfflineSurahFile(appCtx, reciter.id, surahNumber).delete()
                 }
                 AppDiagnosticLogger.logError(
