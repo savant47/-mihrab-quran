@@ -5822,7 +5822,7 @@ internal fun MushafPageContent(
                         val activeWordTextArgb = palette.activeWordText.toArgb()
                         val accentArgb = palette.accent.toArgb()
                         val rubStarRadius = minOf(layout.fontSizePx * 0.64f, layout.rowHeightPx * 0.44f)
-                        val bannerStarRadius = minOf(layout.rowHeightPx * 0.30f, 12f * density)
+                        val bannerStarRadius = minOf(layout.rowHeightPx * 0.30f, 12.dp.toPx())
                         val highlightVertPad = (layout.rowHeightPx * 0.08f)
 
                         // Pass 1: Background highlight rectangles (ZERO reflow on tap/select/bookmark/word)
@@ -5895,7 +5895,7 @@ internal fun MushafPageContent(
                                         cornerRadius = CornerRadius(bannerRadiusPx, bannerRadiusPx),
                                         style = Stroke(width = bannerBorderPx)
                                     )
-                                    val starInsetX = bannerStarRadius + 10f * density
+                                    val starInsetX = bannerStarRadius + 10.dp.toPx()
                                     drawRubAlHizbStarOnCanvas(
                                         cx = starInsetX,
                                         cy = bCenterY,
