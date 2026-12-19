@@ -1,10 +1,10 @@
 package com.example.data
 
 import android.content.Context
+import android.util.JsonReader
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import java.io.BufferedReader
 import java.io.InputStreamReader
 
@@ -181,74 +181,103 @@ object OfflineQuranDatabase {
         try {
             val startTime = System.currentTimeMillis()
             context.assets.open(ASSET_FILE).use { inputStream ->
-                val reader = BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8))
-                val jsonText = reader.readText()
-                val rootArray = JSONArray(jsonText)
-
+                val reader = JsonReader(BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8), 32 * 1024))
                 val loadedSurahs = ArrayList<OfflineSurah>(114)
                 val loadedVerses = ArrayList<OfflineVerse>(6236)
-                val pageMap = HashMap<Int, MutableList<OfflineVerse>>(610)
                 var currentRubIndex = -1
 
-                for (i in 0 until rootArray.length()) {
-                    val sObj = rootArray.getJSONObject(i)
-                    val sNum = sObj.getInt("num")
-                    val sAr = sObj.getString("ar")
-                    val sEn = sObj.optString("en", "")
-                    val sTr = sObj.optString("tr", "")
-                    val sRev = sObj.optString("rev", "مكية")
-                    val sCnt = sObj.getInt("cnt")
-                    val vArr = sObj.getJSONArray("v")
-
-                    val surahVerses = ArrayList<OfflineVerse>(sCnt)
+                reader.beginArray()
+                while (reader.hasNext()) {
+                    var sNum = 1
+                    var sAr = ""
+                    var sEn = ""
+                    var sTr = ""
+                    var sRev = "مكية"
+                    var sCnt = 0
+                    val surahVerses = ArrayList<OfflineVerse>()
                     var firstPage = 1
 
-                    for (j in 0 until vArr.length()) {
-                        val vObj = vArr.getJSONObject(j)
-                        val vNum = vObj.getInt("n")
-                        val arText = normalizeUthmaniTextForKfgqpcFont(vObj.getString("ar"))
-                        val enText = vObj.optString("en", "")
-                        val tafsir = vObj.optString("tf", "")
-                        val juz = vObj.optInt("j", 1)
-                        val page = vObj.optInt("p", 1).coerceIn(1, 604)
-                        val sajda = vObj.optBoolean("s", false)
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        when (reader.nextName()) {
+                            "num" -> sNum = reader.nextInt()
+                            "ar" -> sAr = reader.nextString()
+                            "en" -> sEn = reader.nextString()
+                            "tr" -> sTr = reader.nextString()
+                            "rev" -> sRev = reader.nextString()
+                            "cnt" -> sCnt = reader.nextInt()
+                            "v" -> {
+                                reader.beginArray()
+                                var vIdxInSurah = 0
+                                while (reader.hasNext()) {
+                                    var vNum = 1
+                                    var rawArText = ""
+                                    var enText = ""
+                                    var tafsir = ""
+                                    var juz = 1
+                                    var page = 1
+                                    var sajda = false
 
-                        val startsNewRub = arText.contains('\u06DE') || SURAH_START_RUB_KEYS.contains("$sNum:$vNum")
-                        if (startsNewRub) {
-                            currentRubIndex++
+                                    reader.beginObject()
+                                    while (reader.hasNext()) {
+                                        when (reader.nextName()) {
+                                            "n" -> vNum = reader.nextInt()
+                                            "ar" -> rawArText = reader.nextString()
+                                            "en" -> enText = reader.nextString()
+                                            "tf" -> tafsir = reader.nextString()
+                                            "j" -> juz = reader.nextInt()
+                                            "p" -> page = reader.nextInt()
+                                            "s" -> sajda = reader.nextBoolean()
+                                            else -> reader.skipValue()
+                                        }
+                                    }
+                                    reader.endObject()
+
+                                    val arText = normalizeUthmaniTextForKfgqpcFont(rawArText)
+                                    val clampedPage = page.coerceIn(1, 604)
+                                    val startsNewRub = arText.contains('\u06DE') || SURAH_START_RUB_KEYS.contains("$sNum:$vNum")
+                                    if (startsNewRub) {
+                                        currentRubIndex++
+                                    }
+                                    val safeRubIdx = currentRubIndex.coerceIn(0, 239)
+                                    val exactHizb = ((safeRubIdx / 4) + 1).coerceIn(1, 60)
+                                    val exactRubInHizb = ((safeRubIdx % 4) + 1).coerceIn(1, 4)
+
+                                    if (vIdxInSurah == 0) firstPage = clampedPage
+                                    vIdxInSurah++
+
+                                    val normAr = QuranTextMatcher.normalizeArabic(arText)
+                                    val canonAr = toSearchCanonicalArabic(arText)
+                                    val skelAr = toSearchSkeletonLine(canonAr)
+
+                                    val verse = OfflineVerse(
+                                        surahNumber = sNum,
+                                        surahNameAr = sAr,
+                                        surahNameEn = sEn,
+                                        revelationPlaceAr = sRev,
+                                        ayahNumber = vNum,
+                                        textAr = arText,
+                                        textEn = enText,
+                                        tafsirMuyassar = tafsir,
+                                        juz = juz,
+                                        hizb = exactHizb,
+                                        rubInHizb = exactRubInHizb,
+                                        startsNewRub = startsNewRub,
+                                        page = clampedPage,
+                                        isSajda = sajda,
+                                        normalizedTextAr = normAr,
+                                        searchCanonicalTextAr = canonAr,
+                                        searchSkeletonTextAr = skelAr
+                                    )
+                                    surahVerses.add(verse)
+                                    loadedVerses.add(verse)
+                                }
+                                reader.endArray()
+                            }
+                            else -> reader.skipValue()
                         }
-                        val safeRubIdx = currentRubIndex.coerceIn(0, 239)
-                        val exactHizb = ((safeRubIdx / 4) + 1).coerceIn(1, 60)
-                        val exactRubInHizb = ((safeRubIdx % 4) + 1).coerceIn(1, 4)
-
-                        if (j == 0) firstPage = page
-
-                        val normAr = QuranTextMatcher.normalizeArabic(arText)
-                        val canonAr = toSearchCanonicalArabic(arText)
-                        val skelAr = toSearchSkeletonLine(canonAr)
-
-                        val verse = OfflineVerse(
-                            surahNumber = sNum,
-                            surahNameAr = sAr,
-                            surahNameEn = sEn,
-                            revelationPlaceAr = sRev,
-                            ayahNumber = vNum,
-                            textAr = arText,
-                            textEn = enText,
-                            tafsirMuyassar = tafsir,
-                            juz = juz,
-                            hizb = exactHizb,
-                            rubInHizb = exactRubInHizb,
-                            startsNewRub = startsNewRub,
-                            page = page,
-                            isSajda = sajda,
-                            normalizedTextAr = normAr,
-                            searchCanonicalTextAr = canonAr,
-                            searchSkeletonTextAr = skelAr
-                        )
-                        surahVerses.add(verse)
-                        loadedVerses.add(verse)
                     }
+                    reader.endObject()
 
                     loadedSurahs.add(
                         OfflineSurah(
@@ -263,34 +292,42 @@ object OfflineQuranDatabase {
                         )
                     )
                 }
+                reader.endArray()
+                reader.close()
 
-                // Mark exact Juz start and Juz end boundaries across all 6,236 verses
-                val annotatedVerses = ArrayList<OfflineVerse>(loadedVerses.size)
+                // Mark exact Juz start and Juz end boundaries in-place without duplicating all 6,236 objects unnecessarily
                 val finalPageMap = HashMap<Int, MutableList<OfflineVerse>>(610)
+                val finalSurahVerses = Array(loadedSurahs.size) { idx ->
+                    ArrayList<OfflineVerse>(loadedSurahs[idx].verses.size)
+                }
                 for (idx in loadedVerses.indices) {
                     val v = loadedVerses[idx]
                     val isJuzStart = idx == 0 || loadedVerses[idx - 1].juz != v.juz
                     val isJuzEnd = idx == loadedVerses.lastIndex || loadedVerses[idx + 1].juz != v.juz
                     val updated = if (isJuzStart || isJuzEnd) {
-                        v.copy(startsNewJuz = isJuzStart, endsJuz = isJuzEnd)
+                        v.copy(startsNewJuz = isJuzStart, endsJuz = isJuzEnd).also {
+                            loadedVerses[idx] = it
+                        }
                     } else {
                         v
                     }
-                    annotatedVerses.add(updated)
                     finalPageMap.getOrPut(updated.page) { ArrayList() }.add(updated)
+                    val sIdx = updated.surahNumber - 1
+                    if (sIdx in finalSurahVerses.indices) {
+                        finalSurahVerses[sIdx].add(updated)
+                    }
                 }
 
-                val versesBySurah = annotatedVerses.groupBy { it.surahNumber }
-                val finalSurahs = loadedSurahs.map { s ->
-                    s.copy(verses = versesBySurah[s.number] ?: s.verses)
+                val finalSurahs = loadedSurahs.mapIndexed { idx, s ->
+                    s.copy(verses = finalSurahVerses[idx])
                 }
 
                 allSurahs = finalSurahs
-                allVersesList = annotatedVerses
+                allVersesList = loadedVerses
                 versesByPage = finalPageMap
                 isLoaded = true
                 val elapsed = System.currentTimeMillis() - startTime
-                Log.i(TAG, "Loaded 114 surahs and ${annotatedVerses.size} verses with Tafsir Al-Muyassar in ${elapsed}ms")
+                Log.i(TAG, "Loaded 114 surahs and ${loadedVerses.size} verses with Tafsir Al-Muyassar in ${elapsed}ms (streaming)")
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to load $ASSET_FILE from assets", e)

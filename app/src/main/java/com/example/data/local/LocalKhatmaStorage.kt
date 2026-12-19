@@ -157,7 +157,7 @@ class LocalKhatmaStorage private constructor(context: Context) {
             isRead = false
         )
 
-        val currentList = loadSpiritualMessages().toMutableList()
+        val currentList = _spiritualMessagesFlow.value.toMutableList()
         currentList.add(0, item)
         // Keep up to 100 recent startup messages in history
         val trimmed = currentList.take(100)
@@ -167,7 +167,7 @@ class LocalKhatmaStorage private constructor(context: Context) {
     }
 
     fun markStartupMessageAsRead(messageId: String) {
-        val updated = loadSpiritualMessages().map { msg ->
+        val updated = _spiritualMessagesFlow.value.map { msg ->
             if (msg.id == messageId) msg.copy(isRead = true) else msg
         }
         saveSpiritualMessages(updated)
@@ -430,7 +430,7 @@ class LocalKhatmaStorage private constructor(context: Context) {
         reflectionSummary: String,
         trackId: String = "main"
     ) {
-        val currentLogs = loadReadingLogs().toMutableList()
+        val currentLogs = _readingLogsFlow.value.toMutableList()
         val nowMillis = System.currentTimeMillis()
         val newLog = ReadingLog(
             logId = "log_$nowMillis",
@@ -465,7 +465,7 @@ class LocalKhatmaStorage private constructor(context: Context) {
         // Also update the active track in local storage (unless it is a Fixed Surah Werd)
         val clampedPage = page.coerceIn(1, QuranDataHelper.TOTAL_PAGES)
         val safeAyah = ayah.coerceAtLeast(1)
-        val currentTracks = loadTracks().toMutableList()
+        val currentTracks = _tracksFlow.value.toMutableList()
         val activeIndex = currentTracks.indexOfFirst { it.trackId == trackId }
         val rubCount = QuranDataHelper.pageToRub(clampedPage)
         val progressPercentage = (clampedPage.toDouble() / QuranDataHelper.TOTAL_PAGES.toDouble()) * 100.0
@@ -504,7 +504,7 @@ class LocalKhatmaStorage private constructor(context: Context) {
         // Update user profile as well if not a fixed surah werd
         val isFixed = activeIndex >= 0 && currentTracks[activeIndex].isFixedSurahWerd
         if (!isFixed) {
-            val currentUser = loadGuestUser()
+            val currentUser = _guestUserFlow.value
             saveGuestUser(
                 currentUser.copy(
                     currentSurah = surah,
@@ -533,7 +533,7 @@ class LocalKhatmaStorage private constructor(context: Context) {
         val rubCount = QuranDataHelper.pageToRub(clampedPage)
         val progressPercentage = (clampedPage.toDouble() / QuranDataHelper.TOTAL_PAGES.toDouble()) * 100.0
 
-        val currentTracks = loadTracks().toMutableList()
+        val currentTracks = _tracksFlow.value.toMutableList()
         val activeIndex = currentTracks.indexOfFirst { it.trackId == trackId }
         if (activeIndex >= 0) {
             val existing = currentTracks[activeIndex]
@@ -554,7 +554,7 @@ class LocalKhatmaStorage private constructor(context: Context) {
 
         syncTrackToQuranReaderPrefs(trackId, surah, safeAyah, clampedPage)
 
-        val currentUser = loadGuestUser()
+        val currentUser = _guestUserFlow.value
         saveGuestUser(
             currentUser.copy(
                 currentSurah = surah,

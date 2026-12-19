@@ -199,6 +199,8 @@ object QuranAudioPlayerManager {
     private var wordSliceRunnable: Runnable? = null
 
     private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val wordPlaybackGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+    private val wordPlayerLock = Any()
     private var activeDownloadJob: Job? = null
 
     private val _playbackState = MutableStateFlow(QuranAudioPlaybackState())
@@ -1223,14 +1225,13 @@ object QuranAudioPlayerManager {
         if (_playbackState.value.isPlaying) {
             togglePlayPause()
         }
-        releaseWordMediaPlayerOnly()
 
+        val gen = wordPlaybackGeneration.incrementAndGet()
         val safeWordIdx = wordIndex1Based.coerceAtLeast(1)
         val wordKey = "$surahNumber:$ayahNumber:$safeWordIdx"
-        AppDiagnosticLogger.logAudio(
-            "نطق كلمة (ضغطة مطولة)",
-            "الكلمة: $wordText ($surahNumber:$ayahNumber كلمة #$safeWordIdx)"
-        )
+        val appCtx = context.applicationContext
+
+        // Immediately reflect inline word highlight on UI thread (zero reflow, zero banner)
         _activeWordState.value = ActiveWordPronunciationState(
             wordKey = wordKey,
             surahNumber = surahNumber,
@@ -1242,24 +1243,35 @@ object QuranAudioPlayerManager {
             isPlaying = true
         )
 
+        AppDiagnosticLogger.logAudio(
+            "نطق كلمة (ضغطة مطولة)",
+            "الكلمة: $wordText ($surahNumber:$ayahNumber كلمة #$safeWordIdx)"
+        )
+
         val surah3 = String.format(Locale.US, "%03d", surahNumber.coerceIn(1, 114))
         val ayah3 = String.format(Locale.US, "%03d", ayahNumber.coerceAtLeast(1))
         val word3 = String.format(Locale.US, "%03d", safeWordIdx)
-
         val primaryWbwUrl = "https://audio.qurancdn.com/wbw/${surah3}_${ayah3}_${word3}.mp3"
         val backupWbwUrl = "https://verses.quran.com/wbw/${surah3}_${ayah3}_${word3}.mp3"
 
-        playWordFromUrlTwice(
-            context = context.applicationContext,
-            url = primaryWbwUrl,
-            fallbackUrl = backupWbwUrl,
-            wordKey = wordKey,
-            surahNumber = surahNumber,
-            ayahNumber = ayahNumber,
-            wordIndex1Based = safeWordIdx,
-            totalWordsInAyah = totalWordsInAyah.coerceAtLeast(1),
-            wordText = wordText
-        )
+        // Strictly offload player teardown, URL/file resolution, and MediaPlayer preparation to Dispatchers.IO
+        downloadScope.launch {
+            if (wordPlaybackGeneration.get() != gen) return@launch
+            releaseWordMediaPlayerOnly()
+            if (wordPlaybackGeneration.get() != gen) return@launch
+            playWordFromUrlTwice(
+                context = appCtx,
+                url = primaryWbwUrl,
+                fallbackUrl = backupWbwUrl,
+                wordKey = wordKey,
+                surahNumber = surahNumber,
+                ayahNumber = ayahNumber,
+                wordIndex1Based = safeWordIdx,
+                totalWordsInAyah = totalWordsInAyah.coerceAtLeast(1),
+                wordText = wordText,
+                generation = gen
+            )
+        }
     }
 
     private fun playWordFromUrlTwice(
@@ -1271,11 +1283,19 @@ object QuranAudioPlayerManager {
         ayahNumber: Int,
         wordIndex1Based: Int,
         totalWordsInAyah: Int,
-        wordText: String
+        wordText: String,
+        generation: Long = wordPlaybackGeneration.get()
     ) {
+        if (wordPlaybackGeneration.get() != generation) return
         try {
             val mp = MediaPlayer()
-            wordMediaPlayer = mp
+            synchronized(wordPlayerLock) {
+                if (wordPlaybackGeneration.get() != generation) {
+                    try { mp.release() } catch (_: Exception) {}
+                    return
+                }
+                wordMediaPlayer = mp
+            }
             mp.setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -1286,8 +1306,8 @@ object QuranAudioPlayerManager {
             var currentIter = 1
 
             mp.setOnPreparedListener { player ->
-                if (_activeWordState.value?.wordKey != wordKey) {
-                    releaseWordMediaPlayerOnly()
+                if (wordPlaybackGeneration.get() != generation || _activeWordState.value?.wordKey != wordKey) {
+                    downloadScope.launch { releaseWordMediaPlayerOnly() }
                     return@setOnPreparedListener
                 }
                 _activeWordState.value = _activeWordState.value?.copy(
@@ -1298,14 +1318,14 @@ object QuranAudioPlayerManager {
             }
 
             mp.setOnCompletionListener { player ->
-                if (_activeWordState.value?.wordKey != wordKey) {
-                    releaseWordMediaPlayerOnly()
+                if (wordPlaybackGeneration.get() != generation || _activeWordState.value?.wordKey != wordKey) {
+                    downloadScope.launch { releaseWordMediaPlayerOnly() }
                     return@setOnCompletionListener
                 }
                 if (currentIter < 2) {
                     currentIter = 2
                     val replayTask = Runnable {
-                        if (_activeWordState.value?.wordKey == wordKey && wordMediaPlayer === player) {
+                        if (wordPlaybackGeneration.get() == generation && _activeWordState.value?.wordKey == wordKey && wordMediaPlayer === player) {
                             try {
                                 _activeWordState.value = _activeWordState.value?.copy(
                                     currentIteration = 2,
@@ -1322,7 +1342,7 @@ object QuranAudioPlayerManager {
                     mainHandler.postDelayed(replayTask, 280L)
                 } else {
                     val clearTask = Runnable {
-                        if (_activeWordState.value?.wordKey == wordKey) {
+                        if (wordPlaybackGeneration.get() == generation && _activeWordState.value?.wordKey == wordKey) {
                             stopWordPronunciation()
                         }
                     }
@@ -1332,44 +1352,54 @@ object QuranAudioPlayerManager {
             }
 
             mp.setOnErrorListener { _, _, _ ->
-                releaseWordMediaPlayerOnly()
-                if (fallbackUrl != null) {
-                    playWordFromUrlTwice(
-                        context = context,
-                        url = fallbackUrl,
-                        fallbackUrl = null,
-                        wordKey = wordKey,
-                        surahNumber = surahNumber,
-                        ayahNumber = ayahNumber,
-                        wordIndex1Based = wordIndex1Based,
-                        totalWordsInAyah = totalWordsInAyah,
-                        wordText = wordText
-                    )
-                } else {
-                    playWordFromReciterAyahSliceOrTts(
-                        context = context,
-                        wordKey = wordKey,
-                        surahNumber = surahNumber,
-                        ayahNumber = ayahNumber,
-                        wordIndex1Based = wordIndex1Based,
-                        totalWordsInAyah = totalWordsInAyah,
-                        wordText = wordText
-                    )
+                if (wordPlaybackGeneration.get() != generation) return@setOnErrorListener true
+                downloadScope.launch {
+                    releaseWordMediaPlayerOnly()
+                    if (wordPlaybackGeneration.get() != generation) return@launch
+                    if (fallbackUrl != null) {
+                        playWordFromUrlTwice(
+                            context = context,
+                            url = fallbackUrl,
+                            fallbackUrl = null,
+                            wordKey = wordKey,
+                            surahNumber = surahNumber,
+                            ayahNumber = ayahNumber,
+                            wordIndex1Based = wordIndex1Based,
+                            totalWordsInAyah = totalWordsInAyah,
+                            wordText = wordText,
+                            generation = generation
+                        )
+                    } else {
+                        playWordFromReciterAyahSliceOrTts(
+                            context = context,
+                            wordKey = wordKey,
+                            surahNumber = surahNumber,
+                            ayahNumber = ayahNumber,
+                            wordIndex1Based = wordIndex1Based,
+                            totalWordsInAyah = totalWordsInAyah,
+                            wordText = wordText,
+                            generation = generation
+                        )
+                    }
                 }
                 true
             }
 
             mp.prepareAsync()
         } catch (_: Exception) {
-            playWordFromReciterAyahSliceOrTts(
-                context = context,
-                wordKey = wordKey,
-                surahNumber = surahNumber,
-                ayahNumber = ayahNumber,
-                wordIndex1Based = wordIndex1Based,
-                totalWordsInAyah = totalWordsInAyah,
-                wordText = wordText
-            )
+            downloadScope.launch {
+                if (wordPlaybackGeneration.get() != generation) return@launch
+                playWordFromReciterAyahSliceOrTts(
+                    context = context,
+                    wordKey = wordKey,
+                    surahNumber = surahNumber,
+                    ayahNumber = ayahNumber,
+                    wordIndex1Based = wordIndex1Based,
+                    totalWordsInAyah = totalWordsInAyah,
+                    wordText = wordText,
+                    generation = generation
+                )
+            }
         }
     }
 
@@ -1380,12 +1410,20 @@ object QuranAudioPlayerManager {
         ayahNumber: Int,
         wordIndex1Based: Int,
         totalWordsInAyah: Int,
-        wordText: String
+        wordText: String,
+        generation: Long = wordPlaybackGeneration.get()
     ) {
+        if (wordPlaybackGeneration.get() != generation) return
         try {
             val reciter = _playbackState.value.selectedReciter
             val mp = MediaPlayer()
-            wordMediaPlayer = mp
+            synchronized(wordPlayerLock) {
+                if (wordPlaybackGeneration.get() != generation) {
+                    try { mp.release() } catch (_: Exception) {}
+                    return
+                }
+                wordMediaPlayer = mp
+            }
             mp.setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -1400,8 +1438,8 @@ object QuranAudioPlayerManager {
                 onlineUrl = reciter.getAyahStreamUrl(surahNumber, ayahNumber)
             )
             mp.setOnPreparedListener { player ->
-                if (_activeWordState.value?.wordKey != wordKey) {
-                    releaseWordMediaPlayerOnly()
+                if (wordPlaybackGeneration.get() != generation || _activeWordState.value?.wordKey != wordKey) {
+                    downloadScope.launch { releaseWordMediaPlayerOnly() }
                     return@setOnPreparedListener
                 }
                 val totalDur = player.duration.coerceAtLeast(1200)
@@ -1416,11 +1454,11 @@ object QuranAudioPlayerManager {
                 player.start()
 
                 val firstStopRunnable = Runnable {
-                    if (_activeWordState.value?.wordKey == wordKey && wordMediaPlayer === player) {
+                    if (wordPlaybackGeneration.get() == generation && _activeWordState.value?.wordKey == wordKey && wordMediaPlayer === player) {
                         try {
                             if (player.isPlaying) player.pause()
                             val secondPlayRunnable = Runnable {
-                                if (_activeWordState.value?.wordKey == wordKey && wordMediaPlayer === player) {
+                                if (wordPlaybackGeneration.get() == generation && _activeWordState.value?.wordKey == wordKey && wordMediaPlayer === player) {
                                     try {
                                         _activeWordState.value = _activeWordState.value?.copy(
                                             currentIteration = 2,
@@ -1429,7 +1467,7 @@ object QuranAudioPlayerManager {
                                         player.seekTo(startMs)
                                         player.start()
                                         val finalStopRunnable = Runnable {
-                                            if (_activeWordState.value?.wordKey == wordKey) {
+                                            if (wordPlaybackGeneration.get() == generation && _activeWordState.value?.wordKey == wordKey) {
                                                 stopWordPronunciation()
                                             }
                                         }
@@ -1451,8 +1489,13 @@ object QuranAudioPlayerManager {
                 mainHandler.postDelayed(firstStopRunnable, sliceDuration.toLong())
             }
             mp.setOnErrorListener { _, _, _ ->
-                releaseWordMediaPlayerOnly()
-                speakWordTwiceViaTts(context, wordKey, wordText)
+                if (wordPlaybackGeneration.get() != generation) return@setOnErrorListener true
+                downloadScope.launch {
+                    releaseWordMediaPlayerOnly()
+                    if (wordPlaybackGeneration.get() == generation) {
+                        speakWordTwiceViaTts(context, wordKey, wordText)
+                    }
+                }
                 true
             }
             mp.prepareAsync()
@@ -1524,28 +1567,39 @@ object QuranAudioPlayerManager {
     }
 
     fun stopWordPronunciation() {
-        releaseWordMediaPlayerOnly()
-        try {
-            arabicTts?.stop()
-        } catch (_: Exception) {
+        wordPlaybackGeneration.incrementAndGet()
+        if (_activeWordState.value != null) {
+            _activeWordState.value = null
         }
-        _activeWordState.value = null
+        wordSliceRunnable?.let { mainHandler.removeCallbacks(it) }
+        wordSliceRunnable = null
+        val hadActivePlayerOrTts = (wordMediaPlayer != null || arabicTts != null)
+        if (hadActivePlayerOrTts) {
+            downloadScope.launch {
+                releaseWordMediaPlayerOnly()
+                try {
+                    arabicTts?.stop()
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     private fun releaseWordMediaPlayerOnly() {
         wordSliceRunnable?.let { mainHandler.removeCallbacks(it) }
         wordSliceRunnable = null
-        try {
-            wordMediaPlayer?.let { mp ->
-                if (mp.isPlaying) {
-                    mp.stop()
-                }
-                mp.reset()
-                mp.release()
-            }
-        } catch (_: Exception) {
-        } finally {
+        val mpToRelease = synchronized(wordPlayerLock) {
+            val existing = wordMediaPlayer
             wordMediaPlayer = null
+            existing
+        } ?: return
+        try {
+            if (mpToRelease.isPlaying) {
+                mpToRelease.stop()
+            }
+            mpToRelease.reset()
+            mpToRelease.release()
+        } catch (_: Exception) {
         }
     }
 

@@ -11,11 +11,13 @@ import com.example.data.model.KhatmaTrack
 import com.example.data.model.ReadingLog
 import com.example.data.model.User
 import com.example.data.repository.KhatmaRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class ReflectionDialogData(
     val surah: String,
@@ -93,6 +95,9 @@ class KhatmaViewModel(application: Application) : AndroidViewModel(application) 
     private val _showCompletionDialog = MutableStateFlow(false)
     val showCompletionDialog: StateFlow<Boolean> = _showCompletionDialog.asStateFlow()
 
+    @Volatile
+    private var isObservingUserData = false
+
     companion object {
         private const val TAG = "KhatmaViewModel"
     }
@@ -106,6 +111,8 @@ class KhatmaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun observeUserData() {
+        if (isObservingUserData) return
+        isObservingUserData = true
         viewModelScope.launch {
             repository.observeUserProfile().collectLatest { activeUser ->
                 val tracks = _khatmaTracks.value
@@ -177,7 +184,7 @@ class KhatmaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun createNewTrack(trackName: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             try {
                 val newId = repository.createKhatmaTrack(trackName)
                 selectTrack(newId)
@@ -188,7 +195,7 @@ class KhatmaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun createNewFixedSurahTrack(trackName: String, surahName: String, startPage: Int) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             try {
                 val newId = repository.createFixedSurahTrack(trackName, surahName, startPage)
                 selectTrack(newId)
@@ -200,7 +207,7 @@ class KhatmaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteTrack(trackId: String) {
         if (trackId == "main") return
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             try {
                 repository.deleteKhatmaTrack(trackId)
                 if (_selectedTrackId.value == trackId) {
@@ -213,7 +220,7 @@ class KhatmaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun renameTrack(trackId: String, newName: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             try {
                 repository.renameKhatmaTrack(trackId, newName)
             } catch (e: Exception) {
@@ -261,7 +268,7 @@ class KhatmaViewModel(application: Application) : AndroidViewModel(application) 
             _showCompletionDialog.value = true
         }
 
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             try {
                 repository.updateTrackCheckpointSilently(
                     trackId = activeTrack.trackId,
@@ -352,7 +359,7 @@ class KhatmaViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
 
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             repository.updateTrackCheckpointSilently(
                 trackId = activeTrack.trackId,
                 surah = surah,
@@ -374,7 +381,7 @@ class KhatmaViewModel(application: Application) : AndroidViewModel(application) 
         val currentState = _uiState.value as? KhatmaUiState.Success
         val activeTrack = currentState?.activeTrack ?: defaultTrack
 
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             try {
                 repository.startNextKhatmaForTrack(
                     trackId = activeTrack.trackId,

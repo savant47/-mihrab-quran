@@ -31,10 +31,10 @@ data class DiagnosticLogEntry(
     val details: String
 ) {
     val formattedTime: String
-        get() = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date(timestampMillis))
+        get() = AppDiagnosticLogger.formatTime(timestampMillis)
 
     val formattedDateTime: String
-        get() = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date(timestampMillis))
+        get() = AppDiagnosticLogger.formatDateTime(timestampMillis)
 }
 
 object AppDiagnosticLogger {
@@ -55,6 +55,24 @@ object AppDiagnosticLogger {
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pendingFlushJob: Job? = null
+
+    private val timeFormatter = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    }
+    private val dateTimeFormatter = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+    }
+    private val exportDateFormatter = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+    }
+
+    internal fun formatTime(timestampMillis: Long): String {
+        return timeFormatter.get()?.format(Date(timestampMillis)) ?: ""
+    }
+
+    internal fun formatDateTime(timestampMillis: Long): String {
+        return dateTimeFormatter.get()?.format(Date(timestampMillis)) ?: ""
+    }
 
     @Volatile
     private var appContext: Context? = null
@@ -345,7 +363,7 @@ object AppDiagnosticLogger {
             appendLine("الذاكرة (Heap): ${usedMb} MB / ${maxMb} MB")
             appendLine("الشاشة النشطة: $activeScreenName")
             appendLine("عدد الأحداث المسجلة: ${current.size}")
-            appendLine("وقت التصدير: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())}")
+            appendLine("وقت التصدير: ${exportDateFormatter.get()?.format(Date()) ?: ""}")
             appendLine("------------------------------------------------")
             if (current.isEmpty()) {
                 appendLine("لا توجد سجلات محفوظة حالياً.")

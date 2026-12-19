@@ -74,7 +74,11 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -197,8 +201,11 @@ fun MainDashboardScreen(
     var lastReadAyah by remember(activeTrack) { mutableIntStateOf(activeTrack.currentAyah) }
 
     LaunchedEffect(Unit) {
-        com.example.alarm.PrayerTimesAndAdhanManager.scheduleAllFivePrayers(context)
-        localStorage.consumeStartupMessageForSessionIfNeeded()?.let { msg ->
+        val startupMsg = withContext(Dispatchers.IO) {
+            com.example.alarm.PrayerTimesAndAdhanManager.scheduleAllFivePrayers(context)
+            localStorage.consumeStartupMessageForSessionIfNeeded()
+        }
+        startupMsg?.let { msg ->
             activeStartupMessage = msg
         }
     }
@@ -239,12 +246,14 @@ fun MainDashboardScreen(
             if (historyJumpTargetPage == null) {
                 quranTargetPage = authoritativePage
             }
-            localStorage.syncTrackToQuranReaderPrefs(
-                trackId = tId,
-                surah = authoritativeSurah,
-                ayah = authoritativeAyah,
-                page = authoritativePage
-            )
+            withContext(Dispatchers.IO) {
+                localStorage.syncTrackToQuranReaderPrefs(
+                    trackId = tId,
+                    surah = authoritativeSurah,
+                    ayah = authoritativeAyah,
+                    page = authoritativePage
+                )
+            }
         }
     }
 
@@ -315,9 +324,17 @@ fun MainDashboardScreen(
                                 // Quick Startup Spiritual Message Button (🕊️✉️)
                                 IconButton(
                                     onClick = {
-                                        val latest = spiritualMessages.firstOrNull()
-                                            ?: localStorage.recordNextStartupMessage()
-                                        activeStartupMessage = latest
+                                        val existing = spiritualMessages.firstOrNull()
+                                        if (existing != null) {
+                                            activeStartupMessage = existing
+                                        } else {
+                                            dashboardScope.launch {
+                                                val created = withContext(Dispatchers.IO) {
+                                                    localStorage.recordNextStartupMessage()
+                                                }
+                                                activeStartupMessage = created
+                                            }
+                                        }
                                     },
                                     modifier = Modifier
                                         .size(34.dp)
@@ -507,7 +524,10 @@ fun MainDashboardScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            items(tracks) { track ->
+                            items(
+                                items = tracks,
+                                key = { it.trackId }
+                            ) { track ->
                                 val isSelected = track.trackId == activeTrack.trackId
                                 val targetStartPage = if (track.isFixedSurahWerd) {
                                     track.fixedSurahStartPage.coerceIn(1, 604)
@@ -583,12 +603,14 @@ fun MainDashboardScreen(
                                                     lastReadSurah = track.currentSurah
                                                     lastReadAyah = track.currentAyah
                                                     if (!track.isFixedSurahWerd) {
-                                                        localStorage.syncTrackToQuranReaderPrefs(
-                                                            trackId = track.trackId,
-                                                            surah = track.currentSurah,
-                                                            ayah = track.currentAyah,
-                                                            page = targetStartPage
-                                                        )
+                                                        dashboardScope.launch(Dispatchers.IO) {
+                                                            localStorage.syncTrackToQuranReaderPrefs(
+                                                                trackId = track.trackId,
+                                                                surah = track.currentSurah,
+                                                                ayah = track.currentAyah,
+                                                                page = targetStartPage
+                                                            )
+                                                        }
                                                     }
                                                     selectedBottomTab = 1
                                                 }
@@ -976,12 +998,14 @@ fun MainDashboardScreen(
                                                 lastReadPage = target
                                                 lastReadSurah = activeTrack.currentSurah
                                                 lastReadAyah = activeTrack.currentAyah
-                                                localStorage.syncTrackToQuranReaderPrefs(
-                                                    trackId = activeTrack.trackId,
-                                                    surah = activeTrack.currentSurah,
-                                                    ayah = activeTrack.currentAyah,
-                                                    page = target
-                                                )
+                                                dashboardScope.launch(Dispatchers.IO) {
+                                                    localStorage.syncTrackToQuranReaderPrefs(
+                                                        trackId = activeTrack.trackId,
+                                                        surah = activeTrack.currentSurah,
+                                                        ayah = activeTrack.currentAyah,
+                                                        page = target
+                                                    )
+                                                }
                                                 selectedBottomTab = 1
                                             },
                                             modifier = Modifier
@@ -1193,8 +1217,12 @@ fun MainDashboardScreen(
                         onOpenBackupDialog = { showBackupDialog = true },
                         onOpenSpiritualMessage = { msg -> activeStartupMessage = msg },
                         onGenerateNewSpiritualMessage = {
-                            val nextMsg = localStorage.recordNextStartupMessage()
-                            activeStartupMessage = nextMsg
+                            dashboardScope.launch {
+                                val nextMsg = withContext(Dispatchers.IO) {
+                                    localStorage.recordNextStartupMessage()
+                                }
+                                activeStartupMessage = nextMsg
+                            }
                         },
                         onOpenPrayerAndQiblaTab = { selectedBottomTab = 2 },
                         onOpenIntentionDuaDialog = { showIntentionRenewalDialog = true }
@@ -2254,48 +2282,56 @@ fun TasbeehSection() {
     val backupVersion by localStorage.backupRestoreVersionFlow.collectAsState()
     val customizationVersion by AdhkarCustomizationManager.versionFlow.collectAsState()
 
-    val adhkarList = remember(backupVersion, customizationVersion) {
-        val overrides = AdhkarCustomizationManager.getOverridesMap(context)
-        val deletedKeys = AdhkarCustomizationManager.getDeletedKeys(context)
-        val customAdded = AdhkarCustomizationManager.getCustomAddedAdhkar(context, scopeFilter = "tasbeeh")
+    val adhkarList by produceState<List<DhikrData>>(
+        initialValue = baseAdhkarList,
+        key1 = backupVersion,
+        key2 = customizationVersion
+    ) {
+        value = withContext(Dispatchers.IO) {
+            val overrides = AdhkarCustomizationManager.getOverridesMap(context)
+            val deletedKeys = AdhkarCustomizationManager.getDeletedKeys(context)
+            val customAdded = AdhkarCustomizationManager.getCustomAddedAdhkar(context, scopeFilter = "tasbeeh")
 
-        val customMapped = customAdded
-            .filter { !deletedKeys.contains(it.uniqueKey) }
-            .map { c ->
-                val ov = overrides[c.uniqueKey]
-                DhikrData(
-                    key = c.uniqueKey,
-                    text = ov?.arabicText?.ifBlank { c.arabicText } ?: c.arabicText,
-                    target = (ov?.targetCount ?: c.targetCount).coerceAtLeast(1),
-                    isCustom = true
-                )
-            }
-
-        val builtInMapped = baseAdhkarList
-            .filter { !deletedKeys.contains(it.key) }
-            .map { d ->
-                val ov = overrides[d.key]
-                if (ov != null) {
-                    d.copy(
-                        text = ov.arabicText.ifBlank { d.text },
-                        target = ov.targetCount.coerceAtLeast(1)
+            val customMapped = customAdded
+                .filter { !deletedKeys.contains(it.uniqueKey) }
+                .map { c ->
+                    val ov = overrides[c.uniqueKey]
+                    DhikrData(
+                        key = c.uniqueKey,
+                        text = ov?.arabicText?.ifBlank { c.arabicText } ?: c.arabicText,
+                        target = (ov?.targetCount ?: c.targetCount).coerceAtLeast(1),
+                        isCustom = true
                     )
-                } else {
-                    d
                 }
-            }
 
-        val rawCombined = builtInMapped + customMapped
-        AdhkarCustomizationManager.applyScopeOrder(
-            context = context,
-            scopeKey = "tasbeeh",
-            items = rawCombined,
-            keySelector = { it.key }
-        )
+            val builtInMapped = baseAdhkarList
+                .filter { !deletedKeys.contains(it.key) }
+                .map { d ->
+                    val ov = overrides[d.key]
+                    if (ov != null) {
+                        d.copy(
+                            text = ov.arabicText.ifBlank { d.text },
+                            target = ov.targetCount.coerceAtLeast(1)
+                        )
+                    } else {
+                        d
+                    }
+                }
+
+            val rawCombined = builtInMapped + customMapped
+            AdhkarCustomizationManager.applyScopeOrder(
+                context = context,
+                scopeKey = "tasbeeh",
+                items = rawCombined,
+                keySelector = { it.key }
+            )
+        }
     }
 
-    val favoriteItemKeys = remember(customizationVersion) {
-        AdhkarCustomizationManager.getFavoriteItems(context).map { it.uniqueKey }.toSet()
+    val favoriteItemKeys by produceState(initialValue = emptySet<String>(), key1 = customizationVersion) {
+        value = withContext(Dispatchers.IO) {
+            AdhkarCustomizationManager.getFavoriteItems(context).map { it.uniqueKey }.toSet()
+        }
     }
 
     var showAddTasbeehDialog by remember { mutableStateOf(false) }
@@ -2304,19 +2340,24 @@ fun TasbeehSection() {
     val adhkarPrefs = remember { context.getSharedPreferences("morning_evening_adhkar_prefs", Context.MODE_PRIVATE) }
 
     LaunchedEffect(Unit) {
-        if (com.example.ui.components.ensureDailyAdhkarResetIfNewDay(adhkarPrefs, context)) {
+        val didReset = withContext(Dispatchers.IO) {
+            com.example.ui.components.ensureDailyAdhkarResetIfNewDay(adhkarPrefs, context)
+        }
+        if (didReset) {
             dailyResetTrigger++
         }
         while (true) {
             kotlinx.coroutines.delay(20_000L)
-            if (com.example.ui.components.ensureDailyAdhkarResetIfNewDay(adhkarPrefs, context)) {
+            val tickReset = withContext(Dispatchers.IO) {
+                com.example.ui.components.ensureDailyAdhkarResetIfNewDay(adhkarPrefs, context)
+            }
+            if (tickReset) {
                 dailyResetTrigger++
             }
         }
     }
 
     val counts = remember(backupVersion, adhkarList, dailyResetTrigger) {
-        com.example.ui.components.ensureDailyAdhkarResetIfNewDay(adhkarPrefs, context)
         mutableStateMapOf<String, Int>().apply {
             adhkarList.forEach { dhikr ->
                 this[dhikr.key] = prefs.getInt(dhikr.key, 0)
@@ -2324,7 +2365,9 @@ fun TasbeehSection() {
         }
     }
 
-    val totalCount = counts.values.sum()
+    val totalCount by remember {
+        derivedStateOf { counts.values.sum() }
+    }
 
     Card(
         modifier = Modifier

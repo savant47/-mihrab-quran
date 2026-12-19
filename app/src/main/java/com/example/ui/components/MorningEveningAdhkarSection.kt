@@ -67,6 +67,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -96,7 +97,9 @@ import com.example.ui.theme.RoyalNavyDark
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -767,37 +770,62 @@ fun MorningEveningAdhkarBox() {
     var showFavoriteAdhkarDialog by remember { mutableStateOf(false) }
     var refreshTrigger by remember { mutableStateOf(0) }
 
-    // Automatic Daily Reset at 12:00 AM midnight (checks on launch and every 20 seconds while open)
+    // Automatic Daily Reset at 12:00 AM midnight (off the main thread)
     LaunchedEffect(Unit) {
-        if (ensureDailyAdhkarResetIfNewDay(prefs, context)) {
+        val didReset = withContext(Dispatchers.IO) {
+            ensureDailyAdhkarResetIfNewDay(prefs, context)
+        }
+        if (didReset) {
             refreshTrigger++
         }
         while (true) {
             delay(20_000L)
-            if (ensureDailyAdhkarResetIfNewDay(prefs, context)) {
+            val tickReset = withContext(Dispatchers.IO) {
+                ensureDailyAdhkarResetIfNewDay(prefs, context)
+            }
+            if (tickReset) {
                 refreshTrigger++
             }
         }
     }
 
-    val effectiveMorningItems = remember(refreshTrigger, activeDialogType, backupVersion, customizationVersion) {
-        AuthenticAdhkarData.getEffectiveItems(context, "morning")
+    val effectiveMorningItems by produceState(
+        initialValue = AuthenticAdhkarData.morningAdhkar,
+        key1 = refreshTrigger,
+        key2 = activeDialogType,
+        key3 = backupVersion * 1000 + customizationVersion
+    ) {
+        value = withContext(Dispatchers.IO) {
+            AuthenticAdhkarData.getEffectiveItems(context, "morning")
+        }
     }
-    val effectiveEveningItems = remember(refreshTrigger, activeDialogType, backupVersion, customizationVersion) {
-        AuthenticAdhkarData.getEffectiveItems(context, "evening")
+    val effectiveEveningItems by produceState(
+        initialValue = AuthenticAdhkarData.eveningAdhkar,
+        key1 = refreshTrigger,
+        key2 = activeDialogType,
+        key3 = backupVersion * 1000 + customizationVersion
+    ) {
+        value = withContext(Dispatchers.IO) {
+            AuthenticAdhkarData.getEffectiveItems(context, "evening")
+        }
     }
-    val totalFavoritesCount = remember(refreshTrigger, backupVersion, customizationVersion) {
-        AdhkarCustomizationManager.getTotalFavoritesCount(context)
+    val totalFavoritesCount by produceState(
+        initialValue = 0,
+        key1 = refreshTrigger,
+        key2 = backupVersion,
+        key3 = customizationVersion
+    ) {
+        value = withContext(Dispatchers.IO) {
+            AdhkarCustomizationManager.getTotalFavoritesCount(context)
+        }
     }
 
     val morningCompleted = remember(refreshTrigger, activeDialogType, backupVersion, effectiveMorningItems) {
-        ensureDailyAdhkarResetIfNewDay(prefs, context)
         effectiveMorningItems.count { item ->
             prefs.getInt(item.id, 0) >= item.targetCount
         }
     }
     val eveningCompleted = remember(refreshTrigger, activeDialogType, backupVersion, effectiveEveningItems) {
-        ensureDailyAdhkarResetIfNewDay(prefs, context)
         effectiveEveningItems.count { item ->
             prefs.getInt(item.id, 0) >= item.targetCount
         }

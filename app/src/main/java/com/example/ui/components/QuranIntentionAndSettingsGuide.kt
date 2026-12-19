@@ -16,6 +16,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,6 +26,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -1312,33 +1317,82 @@ fun ComprehensiveSettingsAndGuideTab(
     }
 }
 
+private data class DiagnosticDisplayRow(
+    val entry: DiagnosticLogEntry,
+    val formattedTime: String,
+    val isError: Boolean,
+    val badgeColor: Color
+)
+
 @Composable
 private fun DiagnosticBugLogDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val allLogs by AppDiagnosticLogger.logs.collectAsState()
+    val uiScope = rememberCoroutineScope()
+    val liveLogs by AppDiagnosticLogger.logs.collectAsState()
     var selectedCategory by remember { mutableStateOf("ALL") }
 
-    val categories = listOf(
-        "ALL" to "الكل (${allLogs.size})",
-        "CLICK" to "نقرات",
-        "MUSHAF" to "المصحف",
-        "NAV" to "تنقل",
-        "PERF" to "أداء",
-        "JANK" to "تقطيع",
-        "LIFECYCLE" to "حياة",
-        "AUDIO" to "الصوت",
-        "DOWNLOAD" to "التحميل",
-        "ERROR" to "أخطاء",
-        "CRASH" to "انهيار"
-    )
+    // Load & snapshot the 600 log entries asynchronously off the main thread so the dialog opens instantaneously
+    val asyncLogSnapshot by produceState<List<DiagnosticLogEntry>?>(initialValue = null, key1 = liveLogs) {
+        value = withContext(Dispatchers.Default) {
+            liveLogs.toList()
+        }
+    }
 
-    val filteredLogs = remember(allLogs, selectedCategory) {
-        if (selectedCategory == "ALL") {
-            allLogs
-        } else {
-            allLogs.filter { it.category == selectedCategory }
+    val totalLogsCount = asyncLogSnapshot?.size ?: 0
+    val categories = remember(totalLogsCount) {
+        listOf(
+            "ALL" to "الكل ($totalLogsCount)",
+            "CLICK" to "نقرات",
+            "MUSHAF" to "المصحف",
+            "NAV" to "تنقل",
+            "PERF" to "أداء",
+            "JANK" to "تقطيع",
+            "LIFECYCLE" to "حياة",
+            "AUDIO" to "الصوت",
+            "DOWNLOAD" to "التحميل",
+            "ERROR" to "أخطاء",
+            "CRASH" to "انهيار"
+        )
+    }
+
+    val displayRows by produceState<List<DiagnosticDisplayRow>?>(
+        initialValue = null,
+        key1 = asyncLogSnapshot,
+        key2 = selectedCategory
+    ) {
+        val snapshot = asyncLogSnapshot
+        if (snapshot == null) {
+            value = null
+            return@produceState
+        }
+        value = withContext(Dispatchers.Default) {
+            val filtered = if (selectedCategory == "ALL") {
+                snapshot
+            } else {
+                snapshot.filter { it.category == selectedCategory }
+            }
+            filtered.map { entry ->
+                val isError = entry.category == "ERROR" || entry.category == "CRASH" || entry.category == "JANK"
+                val badgeColor = when (entry.category) {
+                    "ERROR", "CRASH" -> Color(0xFFB91C1C)
+                    "JANK" -> Color(0xFFC2410C)
+                    "PERF" -> Color(0xFF7C3AED)
+                    "NAV", "LIFECYCLE" -> Color(0xFF0369A1)
+                    "FONT" -> Color(0xFF0F766E)
+                    "DOWNLOAD" -> Color(0xFF1D4ED8)
+                    "AUDIO" -> EmeraldGreen
+                    "MUSHAF" -> Color(0xFF92400E)
+                    else -> GoldAccent
+                }
+                DiagnosticDisplayRow(
+                    entry = entry,
+                    formattedTime = entry.formattedTime,
+                    isError = isError,
+                    badgeColor = badgeColor
+                )
+            }
         }
     }
 
@@ -1452,10 +1506,14 @@ private fun DiagnosticBugLogDialog(
                 ) {
                     Button(
                         onClick = {
-                            val exported = AppDiagnosticLogger.exportLogsAsText()
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            clipboard.setPrimaryClip(ClipData.newPlainText("Mihrabi Diagnostic Log", exported))
-                            Toast.makeText(context, "تم نسخ سجل التشخيص بالكامل (${allLogs.size} حدث)", Toast.LENGTH_SHORT).show()
+                            uiScope.launch {
+                                val exported = withContext(Dispatchers.Default) {
+                                    AppDiagnosticLogger.exportLogsAsText()
+                                }
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData.newPlainText("Mihrabi Diagnostic Log", exported))
+                                Toast.makeText(context, "تم نسخ سجل التشخيص بالكامل ($totalLogsCount حدث)", Toast.LENGTH_SHORT).show()
+                            }
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = EmeraldGreen,
@@ -1475,12 +1533,16 @@ private fun DiagnosticBugLogDialog(
 
                     OutlinedButton(
                         onClick = {
-                            val exported = AppDiagnosticLogger.exportLogsAsText()
-                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, exported)
+                            uiScope.launch {
+                                val exported = withContext(Dispatchers.Default) {
+                                    AppDiagnosticLogger.exportLogsAsText()
+                                }
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, exported)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "مشاركة سجل التشخيص"))
                             }
-                            context.startActivity(Intent.createChooser(sendIntent, "مشاركة سجل التشخيص"))
                         },
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, GoldAccent),
@@ -1517,42 +1579,49 @@ private fun DiagnosticBugLogDialog(
 
                 HorizontalDivider(color = GoldBorder.copy(alpha = 0.5f))
 
-                // Scrollable Log Entries
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (filteredLogs.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 32.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "لا توجد أحداث مسجلة في هذا التصنيف حالياً.",
-                                fontSize = 13.sp,
-                                color = Color(0xFF1A110B).copy(alpha = 0.6f),
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    } else {
-                        filteredLogs.forEach { entry ->
-                            val isError = entry.category == "ERROR" || entry.category == "CRASH" || entry.category == "JANK"
-                            val badgeColor = when (entry.category) {
-                                "ERROR", "CRASH" -> Color(0xFFB91C1C)
-                                "JANK" -> Color(0xFFC2410C)
-                                "PERF" -> Color(0xFF7C3AED)
-                                "NAV", "LIFECYCLE" -> Color(0xFF0369A1)
-                                "FONT" -> Color(0xFF0F766E)
-                                "DOWNLOAD" -> Color(0xFF1D4ED8)
-                                "AUDIO" -> EmeraldGreen
-                                "MUSHAF" -> Color(0xFF92400E)
-                                else -> GoldAccent
-                            }
+                // Virtualized Scrollable Log Entries (LazyColumn prevents UI-thread freeze & RAM spikes)
+                val rows = displayRows
+                if (rows == null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            color = EmeraldGreen,
+                            modifier = Modifier.size(28.dp),
+                            strokeWidth = 2.6.dp
+                        )
+                    }
+                } else if (rows.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "لا توجد أحداث مسجلة في هذا التصنيف حالياً.",
+                            fontSize = 13.sp,
+                            color = Color(0xFF1A110B).copy(alpha = 0.6f),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(
+                            items = rows,
+                            key = { it.entry.id }
+                        ) { row ->
+                            val entry = row.entry
+                            val isError = row.isError
+                            val badgeColor = row.badgeColor
 
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
@@ -1589,7 +1658,7 @@ private fun DiagnosticBugLogDialog(
                                         }
 
                                         Text(
-                                            text = entry.formattedTime,
+                                            text = row.formattedTime,
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = Color(0xFF1A110B).copy(alpha = 0.6f)

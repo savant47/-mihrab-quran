@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
@@ -26,6 +27,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -53,11 +55,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -183,7 +191,9 @@ fun QuranReaderScreen(
     val activeWordPronunciation by QuranAudioPlayerManager.activeWordState.collectAsState()
 
     LaunchedEffect(backupVersion) {
-        QuranAudioPlayerManager.initPreferences(context)
+        withContext(Dispatchers.IO) {
+            QuranAudioPlayerManager.initPreferences(context)
+        }
     }
 
     val savedLastPage = remember(activeTrackId, backupVersion, isFixedSurahWerd, initialPage) {
@@ -290,7 +300,10 @@ fun QuranReaderScreen(
             true
         }
         memorizedAyahKeys = updated
-        quranPrefs.edit().putStringSet("memorized_ayahs_set", updated).apply()
+        val immutableSnapshot = updated.toSet()
+        coroutineScope.launch(Dispatchers.IO) {
+            quranPrefs.edit().putStringSet("memorized_ayahs_set", immutableSnapshot).apply()
+        }
         return added
     }
 
@@ -315,37 +328,39 @@ fun QuranReaderScreen(
         hasSettledInitialPage = true
     }
 
-    // Pre-build lightweight Mushaf page AnnotatedStrings & 15-line fit metrics strictly off the main thread
+    // Pre-build lightweight Mushaf page data & exact 15-line Canvas layout strictly off the main thread
     LaunchedEffect(
         currentPage,
         isDatabaseReady,
         isNightMushafMode,
         mushafViewportWidthPx,
         mushafViewportHeightPx,
+        fontSliderOffsetSp,
         pagerState.isScrollInProgress
     ) {
         if (isDatabaseReady && !pagerState.isScrollInProgress) {
             val paletteForPrewarm = buildMushafColorPalette(isNightMushafMode)
             val vpW = mushafViewportWidthPx
             val vpH = mushafViewportHeightPx
+            val fontSteps = (fontSliderOffsetSp * 2f).toInt()
             val appCtx = context.applicationContext
             withContext(Dispatchers.Default) {
                 for (offset in listOf(0, 1, -1, 2, -2)) {
                     val targetP = (currentPage + offset).coerceIn(1, 604)
                     val verses = OfflineQuranDatabase.getVersesForPage(appCtx, targetP)
-                    val pageData = getOrBuildLightweightMushafPage(
+                    getOrBuildLightweightMushafPage(
                         pageNumber = targetP,
                         verses = verses,
                         palette = paletteForPrewarm
                     )
                     if (offset in -1..1 && vpW > 0 && vpH > 0) {
-                        computeAndCacheMushafPageFit(
+                        computeAndCacheMushafCanvasLayout(
                             context = appCtx,
                             pageNumber = targetP,
-                            pageData = pageData,
-                            versesCount = verses.size,
-                            textWrapWidthPx = vpW,
-                            availableHeightPx = vpH
+                            verses = verses,
+                            widthPx = vpW,
+                            heightPx = vpH,
+                            fontOffsetHalfSteps = fontSteps
                         )
                     }
                 }
@@ -381,30 +396,34 @@ fun QuranReaderScreen(
         currentPageVerses.firstOrNull()?.juz ?: (((currentPage - 1) / 20) + 1).coerceIn(1, 30)
     }
 
-    // Helper that silently saves the current reading stop-point automatically
+    // Helper that silently saves the current reading stop-point automatically off the main thread
     fun persistAutoStopPoint(surahName: String, ayahNumber: Int, pageNumber: Int) {
         if (isFixedSurahWerd) {
             val lockedStartPage = initialPage.coerceIn(1, 604)
             bookmarkedPage = lockedStartPage
-            quranPrefs.edit()
-                .putInt("last_viewed_page_$activeTrackId", lockedStartPage)
-                .putInt("last_read_page_$activeTrackId", lockedStartPage)
-                .apply()
+            coroutineScope.launch(Dispatchers.IO) {
+                quranPrefs.edit()
+                    .putInt("last_viewed_page_$activeTrackId", lockedStartPage)
+                    .putInt("last_read_page_$activeTrackId", lockedStartPage)
+                    .apply()
+            }
             return
         }
         bookmarkedSurah = surahName
         bookmarkedAyah = ayahNumber
         bookmarkedPage = pageNumber
-        quranPrefs.edit()
-            .putInt("last_viewed_page_$activeTrackId", pageNumber)
-            .putInt("last_viewed_page", pageNumber)
-            .putInt("last_read_page_$activeTrackId", pageNumber)
-            .putString("last_read_surah_$activeTrackId", surahName)
-            .putInt("last_read_ayah_$activeTrackId", ayahNumber)
-            .putInt("last_read_page", pageNumber)
-            .putString("last_read_surah", surahName)
-            .putInt("last_read_ayah", ayahNumber)
-            .apply()
+        coroutineScope.launch(Dispatchers.IO) {
+            quranPrefs.edit()
+                .putInt("last_viewed_page_$activeTrackId", pageNumber)
+                .putInt("last_viewed_page", pageNumber)
+                .putInt("last_read_page_$activeTrackId", pageNumber)
+                .putString("last_read_surah_$activeTrackId", surahName)
+                .putInt("last_read_ayah_$activeTrackId", ayahNumber)
+                .putInt("last_read_page", pageNumber)
+                .putString("last_read_surah", surahName)
+                .putInt("last_read_ayah", ayahNumber)
+                .apply()
+        }
         onAutoSaveStopBookmark(surahName, ayahNumber, pageNumber)
     }
 
@@ -423,16 +442,31 @@ fun QuranReaderScreen(
             val settledVerses = OfflineQuranDatabase.getVersesForPage(context, settledPageNum)
             if (lastPerfLoggedPage != settledPageNum) {
                 lastPerfLoggedPage = settledPageNum
-                val wasCached = getCachedLightweightMushafPageIfPresent(settledPageNum, isNightMushafMode) != null
+                val fontSteps = (fontSliderOffsetSp * 2f).toInt()
+                val vpW = mushafViewportWidthPx
+                val vpH = mushafViewportHeightPx
+                val wasCached = getCachedLightweightMushafPageIfPresent(settledPageNum, isNightMushafMode) != null &&
+                    (vpW <= 0 || vpH <= 0 || getCachedMushafCanvasLayoutIfPresent(settledPageNum, vpW, vpH, fontSteps) != null)
                 val t0 = System.nanoTime()
                 if (!wasCached) {
                     val paletteForSettle = buildMushafColorPalette(isNightMushafMode)
+                    val appCtx = context.applicationContext
                     withContext(Dispatchers.Default) {
                         getOrBuildLightweightMushafPage(
                             pageNumber = settledPageNum,
                             verses = settledVerses,
                             palette = paletteForSettle
                         )
+                        if (vpW > 0 && vpH > 0) {
+                            computeAndCacheMushafCanvasLayout(
+                                context = appCtx,
+                                pageNumber = settledPageNum,
+                                verses = settledVerses,
+                                widthPx = vpW,
+                                heightPx = vpH,
+                                fontOffsetHalfSteps = fontSteps
+                            )
+                        }
                     }
                 }
                 val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
@@ -491,8 +525,8 @@ fun QuranReaderScreen(
             // Top Control Bar (Collapsible in Full Screen Mode)
             AnimatedVisibility(
                 visible = !isFullScreen,
-                enter = fadeIn(),
-                exit = fadeOut()
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(150))
             ) {
                 Card(
                     modifier = Modifier
@@ -923,55 +957,6 @@ fun QuranReaderScreen(
                 }
             }
 
-            // Subtle Non-Intrusive Word Pronunciation Status Pill (when long-pressing a single word)
-            AnimatedVisibility(
-                visible = activeWordPronunciation != null,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
-            ) {
-                activeWordPronunciation?.let { wordState ->
-                    Surface(
-                        color = Color(0xFFD1FAE5),
-                        border = BorderStroke(1.2.dp, Color(0xFF10B981)),
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier
-                            .padding(horizontal = 12.dp, vertical = 3.dp)
-                            .testTag("active_word_pronunciation_pill")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.VolumeUp,
-                                contentDescription = null,
-                                tint = EmeraldGreen,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "نطق الكلمة: «${wordState.wordText}» (${toArabicIndicDigits(wordState.currentIteration)}/${toArabicIndicDigits(wordState.totalIterations)})",
-                                fontFamily = AmiriFontFamily,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 14.sp,
-                                color = Color(0xFF064E3B),
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "إيقاف نطق الكلمة",
-                                tint = EmeraldGreen,
-                                modifier = Modifier
-                                    .size(16.dp)
-                                    .clip(CircleShape)
-                                    .clickable { QuranAudioPlayerManager.stopWordPronunciation() }
-                            )
-                        }
-                    }
-                }
-            }
-
             // Main Offline Mushaf Viewport (604 Pages Horizontal Pager)
             if (!isDatabaseReady) {
                 Box(
@@ -1067,10 +1052,13 @@ fun QuranReaderScreen(
                             val quantized = ((newOffset * 2f).toInt() / 2f).coerceIn(-6f, 14f)
                             fontSliderOffsetSp = quantized
                             fontScaleSp = (26f + quantized).coerceIn(14f, 44f)
-                            quranPrefs.edit()
-                                .putFloat("mushaf_font_slider_offset_sp_v3", quantized)
-                                .putFloat("mushaf_font_size_sp_v2", fontScaleSp)
-                                .apply()
+                            val savedScale = fontScaleSp
+                            coroutineScope.launch(Dispatchers.IO) {
+                                quranPrefs.edit()
+                                    .putFloat("mushaf_font_slider_offset_sp_v3", quantized)
+                                    .putFloat("mushaf_font_size_sp_v2", savedScale)
+                                    .apply()
+                            }
                             AppDiagnosticLogger.logFont("تعديل حجم خط المصحف", "الإزاحة: $quantized sp • الحجم الأساسي: $fontScaleSp sp")
                         },
                         fontZoomStep = fontZoomStep,
@@ -1117,9 +1105,11 @@ fun QuranReaderScreen(
                             val clickedKey = "${clickedVerse.surahNumber}:${clickedVerse.ayahNumber}"
                             val nowMs = System.currentTimeMillis()
                             focusedReadingVerseKey = clickedKey
-                            quranPrefs.edit()
-                                .putString("focused_verse_key_$activeTrackId", clickedKey)
-                                .apply()
+                            coroutineScope.launch(Dispatchers.IO) {
+                                quranPrefs.edit()
+                                    .putString("focused_verse_key_$activeTrackId", clickedKey)
+                                    .apply()
+                            }
                             persistAutoStopPoint(clickedVerse.surahNameAr, clickedVerse.ayahNumber, clickedVerse.page)
 
                             if (lastTappedVerseKey == clickedKey && (nowMs - lastTapTimestampMs) <= 550L) {
@@ -1138,9 +1128,11 @@ fun QuranReaderScreen(
                             QuranAudioPlayerManager.stopWordPronunciation()
                             val clickedKey = "${doubleTappedVerse.surahNumber}:${doubleTappedVerse.ayahNumber}"
                             focusedReadingVerseKey = clickedKey
-                            quranPrefs.edit()
-                                .putString("focused_verse_key_$activeTrackId", clickedKey)
-                                .apply()
+                            coroutineScope.launch(Dispatchers.IO) {
+                                quranPrefs.edit()
+                                    .putString("focused_verse_key_$activeTrackId", clickedKey)
+                                    .apply()
+                            }
                             persistAutoStopPoint(doubleTappedVerse.surahNameAr, doubleTappedVerse.ayahNumber, doubleTappedVerse.page)
                             AppDiagnosticLogger.logMushaf("ضغط مزدوج على آية", "سورة ${doubleTappedVerse.surahNameAr} آية ${doubleTappedVerse.ayahNumber}")
                             floatingPopoverVerse = doubleTappedVerse
@@ -4057,6 +4049,9 @@ private val mushafPageFitCache = createBoundedLruCache<MushafPageFitKey, MushafP
 @Volatile
 private var cachedMushafTypeface: Typeface? = null
 
+@Volatile
+private var cachedAmiriBoldTypeface: Typeface? = null
+
 private fun getCachedMushafTypeface(context: Context): Typeface? {
     cachedMushafTypeface?.let { return it }
     return try {
@@ -4066,6 +4061,915 @@ private fun getCachedMushafTypeface(context: Context): Typeface? {
     } catch (_: Exception) {
         null
     }
+}
+
+private fun getCachedAmiriBoldTypeface(context: Context): Typeface? {
+    cachedAmiriBoldTypeface?.let { return it }
+    return try {
+        ResourcesCompat.getFont(context.applicationContext, R.font.amiri_bold)?.also {
+            cachedAmiriBoldTypeface = it
+        }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private enum class MushafAtomKind {
+    WORD,
+    RUB_STAR,
+    SAJDA,
+    ROSETTE
+}
+
+private enum class MushafInkRole {
+    DEFAULT,
+    DIVINE,
+    WAQF,
+    AYAH_MARKER
+}
+
+private data class MushafRawAtom(
+    val kind: MushafAtomKind,
+    val text: String,
+    val inkRole: MushafInkRole,
+    val surahNumber: Int,
+    val ayahNumber: Int,
+    val tagKey: String,
+    val wordKey: String,
+    val totalWordsInAyah: Int,
+    val coreWord: String,
+    val verseEndsSurah: Boolean
+)
+
+private data class MushafMeasuredAtom(
+    val raw: MushafRawAtom,
+    val widthPx: Float
+)
+
+private data class MushafAtomCluster(
+    val atoms: List<MushafMeasuredAtom>,
+    val intraGapsPx: FloatArray,
+    val totalWidthPx: Float,
+    val endsSurah: Boolean
+)
+
+private data class MushafPositionedAtom(
+    val raw: MushafRawAtom,
+    val xLeft: Float,
+    val xRight: Float,
+    val yTop: Float,
+    val yBottom: Float
+)
+
+private sealed class MushafGridSlot {
+    data class BannerSlot(
+        val rowTopY: Float,
+        val rowBottomY: Float,
+        val surahNameAr: String,
+        val revelationPlaceAr: String
+    ) : MushafGridSlot()
+
+    data class BasmalahSlot(
+        val rowTopY: Float,
+        val rowBottomY: Float,
+        val baselineY: Float
+    ) : MushafGridSlot()
+
+    data class TextLineSlot(
+        val rowTopY: Float,
+        val rowBottomY: Float,
+        val baselineY: Float,
+        val atoms: List<MushafPositionedAtom>,
+        val textScaleX: Float
+    ) : MushafGridSlot()
+}
+
+private data class MushafCanvasLayoutKey(
+    val pageNumber: Int,
+    val widthPx: Int,
+    val heightPx: Int,
+    val fontOffsetHalfSteps: Int
+)
+
+private data class MushafCanvasPageLayout(
+    val pageNumber: Int,
+    val widthPx: Int,
+    val heightPx: Int,
+    val fontOffsetHalfSteps: Int,
+    val fontSizePx: Float,
+    val rowHeightPx: Float,
+    val isCenteredShortPage: Boolean,
+    val slots: List<MushafGridSlot>
+)
+
+private data class MushafRawSurahGroup(
+    val firstVerse: OfflineVerse,
+    val hasBanner: Boolean,
+    val hasBasmalah: Boolean,
+    val endsSurahOnPage: Boolean,
+    val rawClusters: List<List<MushafRawAtom>>
+)
+
+private val mushafCanvasLayoutCache = createBoundedLruCache<MushafCanvasLayoutKey, MushafCanvasPageLayout>(96)
+private val mushafRawGroupsCache = createBoundedLruCache<Int, List<MushafRawSurahGroup>>(128)
+
+private fun getCachedMushafCanvasLayoutIfPresent(
+    pageNumber: Int,
+    widthPx: Int,
+    heightPx: Int,
+    fontOffsetHalfSteps: Int
+): MushafCanvasPageLayout? {
+    if (widthPx <= 0 || heightPx <= 0) return null
+    return mushafCanvasLayoutCache[MushafCanvasLayoutKey(pageNumber, widthPx, heightPx, fontOffsetHalfSteps)]
+}
+
+private fun createBoldMushafWordPaint(context: Context, fontSizePx: Float): TextPaint {
+    return TextPaint(TextPaint.ANTI_ALIAS_FLAG or TextPaint.SUBPIXEL_TEXT_FLAG).apply {
+        typeface = getCachedMushafTypeface(context) ?: Typeface.DEFAULT
+        fontFeatureSettings = QURAN_OPENTYPE_FONT_FEATURES
+        textSize = fontSizePx
+        textAlign = Paint.Align.RIGHT
+        isFakeBoldText = true
+        style = Paint.Style.FILL_AND_STROKE
+        strokeWidth = (fontSizePx * 0.014f).coerceIn(0.28f, 0.58f)
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+    }
+}
+
+private fun createMushafRosettePaint(context: Context, fontSizePx: Float): TextPaint {
+    return TextPaint(TextPaint.ANTI_ALIAS_FLAG or TextPaint.SUBPIXEL_TEXT_FLAG).apply {
+        typeface = getCachedMushafTypeface(context) ?: Typeface.DEFAULT
+        fontFeatureSettings = QURAN_OPENTYPE_FONT_FEATURES
+        textSize = fontSizePx * 0.98f
+        textAlign = Paint.Align.RIGHT
+        isFakeBoldText = false
+        style = Paint.Style.FILL
+    }
+}
+
+private fun createSurahBannerPaint(context: Context, textSizePx: Float): TextPaint {
+    return TextPaint(TextPaint.ANTI_ALIAS_FLAG or TextPaint.SUBPIXEL_TEXT_FLAG).apply {
+        typeface = getCachedAmiriBoldTypeface(context) ?: Typeface.DEFAULT_BOLD
+        textSize = textSizePx
+        textAlign = Paint.Align.CENTER
+        style = Paint.Style.FILL
+    }
+}
+
+private fun getOrBuildRawSurahGroups(
+    pageNumber: Int,
+    verses: List<OfflineVerse>
+): List<MushafRawSurahGroup> {
+    mushafRawGroupsCache[pageNumber]?.let { return it }
+    if (verses.isEmpty()) return emptyList()
+
+    val groupedVerses = ArrayList<MutableList<OfflineVerse>>(2)
+    var currentSurah = -1
+    for (v in verses) {
+        if (v.surahNumber != currentSurah) {
+            groupedVerses.add(ArrayList())
+            currentSurah = v.surahNumber
+        }
+        groupedVerses.last().add(v)
+    }
+
+    val result = ArrayList<MushafRawSurahGroup>(groupedVerses.size)
+    for (gIdx in groupedVerses.indices) {
+        val gVerses = groupedVerses[gIdx]
+        val firstV = gVerses.first()
+        val lastV = gVerses.last()
+        val hasBanner = (firstV.ayahNumber == 1)
+        val hasBasmalah = hasBanner && firstV.surahNumber != 1 && firstV.surahNumber != 9
+        val surahTotalVerses = QuranDataHelper.surahs.getOrNull(lastV.surahNumber - 1)?.totalAyahs ?: -1
+        val endsSurahOnPage = (gIdx < groupedVerses.lastIndex) || (surahTotalVerses > 0 && lastV.ayahNumber >= surahTotalVerses)
+
+        val rawClusters = ArrayList<List<MushafRawAtom>>(gVerses.size * 8)
+        for (vIdx in gVerses.indices) {
+            val v = gVerses[vIdx]
+            val tagKey = "${v.surahNumber}:${v.ayahNumber}"
+            val isLastVerseOfGroup = (vIdx == gVerses.lastIndex)
+            val parsedVerse = getOrCreateParsedMushafVerse(v.textAr)
+            val totalWordsInAyah = parsedVerse.totalWordsInAyah
+            val tokens = parsedVerse.tokens
+            var pendingRubCount = 0
+            var lastClusterRef: MutableList<MushafRawAtom>? = null
+
+            for (tIdx in tokens.indices) {
+                val token = tokens[tIdx]
+                if (token.leadingRubCount > 0) {
+                    pendingRubCount += token.leadingRubCount
+                }
+
+                if (token.wordPart.isEmpty()) {
+                    if (token.hasSajda) {
+                        val sajdaAtom = MushafRawAtom(
+                            kind = MushafAtomKind.SAJDA,
+                            text = "۩",
+                            inkRole = MushafInkRole.DIVINE,
+                            surahNumber = v.surahNumber,
+                            ayahNumber = v.ayahNumber,
+                            tagKey = tagKey,
+                            wordKey = "",
+                            totalWordsInAyah = totalWordsInAyah,
+                            coreWord = "",
+                            verseEndsSurah = isLastVerseOfGroup && endsSurahOnPage
+                        )
+                        val prev = lastClusterRef
+                        if (prev != null) {
+                            prev.add(sajdaAtom)
+                        } else {
+                            val newC = ArrayList<MushafRawAtom>(2)
+                            repeat(pendingRubCount) {
+                                newC.add(
+                                    MushafRawAtom(
+                                        kind = MushafAtomKind.RUB_STAR,
+                                        text = "۞",
+                                        inkRole = MushafInkRole.WAQF,
+                                        surahNumber = v.surahNumber,
+                                        ayahNumber = v.ayahNumber,
+                                        tagKey = tagKey,
+                                        wordKey = "",
+                                        totalWordsInAyah = totalWordsInAyah,
+                                        coreWord = "",
+                                        verseEndsSurah = false
+                                    )
+                                )
+                            }
+                            pendingRubCount = 0
+                            newC.add(sajdaAtom)
+                            rawClusters.add(newC)
+                            lastClusterRef = newC
+                        }
+                    }
+                    continue
+                }
+
+                val cluster = ArrayList<MushafRawAtom>(4)
+                if (pendingRubCount > 0) {
+                    repeat(pendingRubCount) {
+                        cluster.add(
+                            MushafRawAtom(
+                                kind = MushafAtomKind.RUB_STAR,
+                                text = "۞",
+                                inkRole = MushafInkRole.WAQF,
+                                surahNumber = v.surahNumber,
+                                ayahNumber = v.ayahNumber,
+                                tagKey = tagKey,
+                                wordKey = "",
+                                totalWordsInAyah = totalWordsInAyah,
+                                coreWord = "",
+                                verseEndsSurah = false
+                            )
+                        )
+                    }
+                    pendingRubCount = 0
+                }
+
+                val isSpoken = token.spokenWordIndex > 0
+                val wordKey = if (isSpoken) "$tagKey:${token.spokenWordIndex}" else ""
+                val inkRole = when {
+                    token.isPureWaqfToken -> MushafInkRole.WAQF
+                    token.isDivineName -> MushafInkRole.DIVINE
+                    else -> MushafInkRole.DEFAULT
+                }
+                cluster.add(
+                    MushafRawAtom(
+                        kind = MushafAtomKind.WORD,
+                        text = token.wordPart,
+                        inkRole = inkRole,
+                        surahNumber = v.surahNumber,
+                        ayahNumber = v.ayahNumber,
+                        tagKey = tagKey,
+                        wordKey = wordKey,
+                        totalWordsInAyah = totalWordsInAyah,
+                        coreWord = token.coreWord,
+                        verseEndsSurah = false
+                    )
+                )
+
+                if (token.hasSajda) {
+                    cluster.add(
+                        MushafRawAtom(
+                            kind = MushafAtomKind.SAJDA,
+                            text = "۩",
+                            inkRole = MushafInkRole.DIVINE,
+                            surahNumber = v.surahNumber,
+                            ayahNumber = v.ayahNumber,
+                            tagKey = tagKey,
+                            wordKey = "",
+                            totalWordsInAyah = totalWordsInAyah,
+                            coreWord = "",
+                            verseEndsSurah = false
+                        )
+                    )
+                }
+
+                rawClusters.add(cluster)
+                lastClusterRef = cluster
+            }
+
+            // Attach ayah rosette glyph to the last cluster of the verse (equivalent to \u00A0 + rosette)
+            val rosetteAtom = MushafRawAtom(
+                kind = MushafAtomKind.ROSETTE,
+                text = mushafAyahRosetteGlyph(v.ayahNumber),
+                inkRole = MushafInkRole.AYAH_MARKER,
+                surahNumber = v.surahNumber,
+                ayahNumber = v.ayahNumber,
+                tagKey = tagKey,
+                wordKey = "",
+                totalWordsInAyah = totalWordsInAyah,
+                coreWord = "",
+                verseEndsSurah = isLastVerseOfGroup && endsSurahOnPage
+            )
+            val targetForRosette = lastClusterRef
+            if (targetForRosette != null) {
+                targetForRosette.add(rosetteAtom)
+            } else {
+                val solo = ArrayList<MushafRawAtom>(1 + pendingRubCount)
+                repeat(pendingRubCount) {
+                    solo.add(
+                        MushafRawAtom(
+                            kind = MushafAtomKind.RUB_STAR,
+                            text = "۞",
+                            inkRole = MushafInkRole.WAQF,
+                            surahNumber = v.surahNumber,
+                            ayahNumber = v.ayahNumber,
+                            tagKey = tagKey,
+                            wordKey = "",
+                            totalWordsInAyah = totalWordsInAyah,
+                            coreWord = "",
+                            verseEndsSurah = false
+                        )
+                    )
+                }
+                solo.add(rosetteAtom)
+                rawClusters.add(solo)
+            }
+        }
+
+        result.add(
+            MushafRawSurahGroup(
+                firstVerse = firstV,
+                hasBanner = hasBanner,
+                hasBasmalah = hasBasmalah,
+                endsSurahOnPage = endsSurahOnPage,
+                rawClusters = rawClusters
+            )
+        )
+    }
+
+    mushafRawGroupsCache[pageNumber] = result
+    return result
+}
+
+private fun measureGroupClusters(
+    rawGroup: MushafRawSurahGroup,
+    wordPaint: TextPaint,
+    rosettePaint: TextPaint,
+    rubStarWidthPx: Float,
+    baseSpacePx: Float
+): List<MushafAtomCluster> {
+    val result = ArrayList<MushafAtomCluster>(rawGroup.rawClusters.size)
+    for (rawCluster in rawGroup.rawClusters) {
+        val measuredAtoms = ArrayList<MushafMeasuredAtom>(rawCluster.size)
+        val gapCount = (rawCluster.size - 1).coerceAtLeast(0)
+        val intraGaps = FloatArray(gapCount)
+        var totalW = 0f
+        var clusterEndsSurah = false
+        for (i in rawCluster.indices) {
+            val raw = rawCluster[i]
+            val w = when (raw.kind) {
+                MushafAtomKind.RUB_STAR -> rubStarWidthPx
+                MushafAtomKind.ROSETTE -> rosettePaint.measureText(raw.text)
+                MushafAtomKind.SAJDA -> wordPaint.measureText(raw.text)
+                MushafAtomKind.WORD -> wordPaint.measureText(raw.text)
+            }.coerceAtLeast(1f)
+            if (raw.verseEndsSurah) clusterEndsSurah = true
+            measuredAtoms.add(MushafMeasuredAtom(raw, w))
+            totalW += w
+            if (i > 0) {
+                val prevKind = rawCluster[i - 1].kind
+                val gap = when {
+                    prevKind == MushafAtomKind.RUB_STAR -> baseSpacePx * 0.78f
+                    raw.kind == MushafAtomKind.ROSETTE -> baseSpacePx * 0.36f
+                    raw.kind == MushafAtomKind.SAJDA -> baseSpacePx * 0.42f
+                    else -> baseSpacePx * 0.50f
+                }
+                intraGaps[i - 1] = gap
+                totalW += gap
+            }
+        }
+        result.add(
+            MushafAtomCluster(
+                atoms = measuredAtoms,
+                intraGapsPx = intraGaps,
+                totalWidthPx = totalW,
+                endsSurah = clusterEndsSurah
+            )
+        )
+    }
+    return result
+}
+
+private fun greedyPackClustersIntoLines(
+    clusters: List<MushafAtomCluster>,
+    maxLineWidthPx: Float,
+    baseSpacePx: Float
+): List<List<MushafAtomCluster>> {
+    if (clusters.isEmpty()) return emptyList()
+    val lines = ArrayList<List<MushafAtomCluster>>()
+    var currentLine = ArrayList<MushafAtomCluster>()
+    var currentW = 0f
+    for (cluster in clusters) {
+        val needed = if (currentLine.isEmpty()) cluster.totalWidthPx else (baseSpacePx + cluster.totalWidthPx)
+        if (currentLine.isNotEmpty() && currentW + needed > maxLineWidthPx) {
+            lines.add(currentLine)
+            currentLine = ArrayList()
+            currentLine.add(cluster)
+            currentW = cluster.totalWidthPx
+        } else {
+            currentLine.add(cluster)
+            currentW += needed
+        }
+    }
+    if (currentLine.isNotEmpty()) {
+        lines.add(currentLine)
+    }
+    return lines
+}
+
+private fun partitionClustersIntoExactLinesDp(
+    clusters: List<MushafAtomCluster>,
+    maxLineWidthPx: Float,
+    baseSpacePx: Float,
+    targetLines: Int
+): List<List<MushafAtomCluster>> {
+    val n = clusters.size
+    if (n == 0) return emptyList()
+    val k = targetLines.coerceIn(1, n)
+    if (k == 1) return listOf(clusters)
+    if (n == k) return clusters.map { listOf(it) }
+
+    val widthPrefix = FloatArray(n + 1)
+    for (i in 0 until n) {
+        widthPrefix[i + 1] = widthPrefix[i] + clusters[i].totalWidthPx
+    }
+
+    fun lineNaturalWidth(start: Int, endInclusive: Int): Float {
+        return (widthPrefix[endInclusive + 1] - widthPrefix[start]) + (endInclusive - start) * baseSpacePx
+    }
+
+    val dp = Array(k + 1) { DoubleArray(n + 1) { Double.POSITIVE_INFINITY } }
+    val prev = Array(k + 1) { IntArray(n + 1) { -1 } }
+    dp[0][0] = 0.0
+
+    for (line in 1..k) {
+        val minI = line
+        val maxI = n - (k - line)
+        for (i in minI..maxI) {
+            val maxP = i - 1
+            val minP = line - 1
+            var bestCost = Double.POSITIVE_INFINITY
+            var bestP = -1
+            for (p in maxP downTo minP) {
+                val baseCost = dp[line - 1][p]
+                if (baseCost.isInfinite()) continue
+                val w = lineNaturalWidth(p, i - 1)
+                if (w > maxLineWidthPx * 1.16f && p < maxP) break
+                val ratio = w / maxLineWidthPx
+                val penalty = if (w <= maxLineWidthPx) {
+                    val slack = (1f - ratio).toDouble()
+                    var c = slack * slack * 10.0
+                    if (ratio < 0.58f) {
+                        val sparse = (0.58f - ratio).toDouble()
+                        c += sparse * sparse * 25.0
+                    }
+                    c
+                } else {
+                    val overflow = (ratio - 1f).toDouble()
+                    6.0 + overflow * overflow * 500.0
+                }
+                val totalCost = baseCost + penalty
+                if (totalCost < bestCost) {
+                    bestCost = totalCost
+                    bestP = p
+                }
+            }
+            dp[line][i] = bestCost
+            prev[line][i] = bestP
+        }
+    }
+
+    if (dp[k][n].isInfinite() || prev[k][n] < 0) {
+        return greedyPackClustersIntoLines(clusters, maxLineWidthPx, baseSpacePx)
+    }
+
+    val lines = ArrayList<List<MushafAtomCluster>>(k)
+    var curI = n
+    for (line in k downTo 1) {
+        val start = prev[line][curI]
+        if (start < 0 || start >= curI) {
+            return greedyPackClustersIntoLines(clusters, maxLineWidthPx, baseSpacePx)
+        }
+        lines.add(clusters.subList(start, curI))
+        curI = start
+    }
+    lines.reverse()
+    return lines
+}
+
+private fun allocateTargetLinesForGroups(
+    naturalCounts: IntArray,
+    clusterCounts: IntArray,
+    targetTotal: Int
+): IntArray {
+    val m = naturalCounts.size
+    val alloc = IntArray(m)
+    var remaining = targetTotal
+    for (i in 0 until m) {
+        alloc[i] = minOf(naturalCounts[i].coerceAtLeast(1), clusterCounts[i].coerceAtLeast(1))
+        remaining -= alloc[i]
+    }
+    if (remaining > 0) {
+        // Distribute any extra line slots to groups with the most remaining room so exact 15 lines fill cleanly
+        while (remaining > 0) {
+            var bestIdx = -1
+            var bestScore = -1f
+            for (i in 0 until m) {
+                if (alloc[i] < clusterCounts[i]) {
+                    val score = clusterCounts[i].toFloat() / alloc[i].coerceAtLeast(1).toFloat()
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestIdx = i
+                    }
+                }
+            }
+            if (bestIdx < 0) break
+            alloc[bestIdx]++
+            remaining--
+        }
+    } else if (remaining < 0) {
+        // Trim from groups with the most lines if greedy slightly exceeded target
+        while (remaining < 0) {
+            var bestIdx = -1
+            var maxAlloc = 1
+            for (i in 0 until m) {
+                if (alloc[i] > maxAlloc) {
+                    maxAlloc = alloc[i]
+                    bestIdx = i
+                }
+            }
+            if (bestIdx < 0) break
+            alloc[bestIdx]--
+            remaining++
+        }
+    }
+    return alloc
+}
+
+private fun buildPositionedLineAtoms(
+    lineClusters: List<MushafAtomCluster>,
+    lineWidthPx: Float,
+    baseSpacePx: Float,
+    rowTopY: Float,
+    rowBottomY: Float,
+    isCenteredShortPage: Boolean,
+    isShortSurahEndLine: Boolean
+): Pair<List<MushafPositionedAtom>, Float> {
+    if (lineClusters.isEmpty()) return emptyList<MushafPositionedAtom>() to 1f
+
+    val clusterGapCount = (lineClusters.size - 1).coerceAtLeast(0)
+    var totalClustersWidth = 0f
+    for (c in lineClusters) {
+        totalClustersWidth += c.totalWidthPx
+    }
+    val naturalLineWidth = totalClustersWidth + clusterGapCount * baseSpacePx
+
+    val shouldJustify = !isCenteredShortPage &&
+        clusterGapCount > 0 &&
+        !isShortSurahEndLine
+
+    var scaleX = 1f
+    val interClusterGapPx: Float
+    var cursorX: Float
+
+    if (naturalLineWidth > lineWidthPx && naturalLineWidth > 0f) {
+        // Slight compression so overflowing lines (e.g. manual large font slider) never clip
+        val minTotalWithTightGap = totalClustersWidth + clusterGapCount * (baseSpacePx * 0.30f)
+        if (minTotalWithTightGap <= lineWidthPx && clusterGapCount > 0) {
+            interClusterGapPx = (lineWidthPx - totalClustersWidth) / clusterGapCount
+            scaleX = 1f
+        } else {
+            interClusterGapPx = baseSpacePx * 0.30f
+            scaleX = (lineWidthPx / minTotalWithTightGap).coerceIn(0.84f, 1f)
+        }
+        val renderedWidth = (totalClustersWidth + clusterGapCount * interClusterGapPx) * scaleX
+        cursorX = if (isCenteredShortPage) (lineWidthPx + renderedWidth) * 0.5f else lineWidthPx
+    } else if (shouldJustify) {
+        val rawGap = (lineWidthPx - totalClustersWidth) / clusterGapCount
+        // Guard against extreme stretching on sparse 2-word lines
+        val maxReasonableGap = baseSpacePx * 6.5f
+        if (rawGap <= maxReasonableGap || naturalLineWidth >= lineWidthPx * 0.45f) {
+            interClusterGapPx = rawGap
+            cursorX = lineWidthPx
+        } else {
+            interClusterGapPx = baseSpacePx
+            cursorX = lineWidthPx
+        }
+    } else if (isCenteredShortPage) {
+        interClusterGapPx = baseSpacePx
+        cursorX = (lineWidthPx + naturalLineWidth) * 0.5f
+    } else {
+        interClusterGapPx = baseSpacePx
+        cursorX = lineWidthPx
+    }
+
+    val positioned = ArrayList<MushafPositionedAtom>(lineClusters.size * 2)
+    for (cIdx in lineClusters.indices) {
+        val cluster = lineClusters[cIdx]
+        for (aIdx in cluster.atoms.indices) {
+            val mAtom = cluster.atoms[aIdx]
+            val drawnW = mAtom.widthPx * scaleX
+            val xRight = cursorX
+            val xLeft = cursorX - drawnW
+            positioned.add(
+                MushafPositionedAtom(
+                    raw = mAtom.raw,
+                    xLeft = xLeft,
+                    xRight = xRight,
+                    yTop = rowTopY,
+                    yBottom = rowBottomY
+                )
+            )
+            cursorX = xLeft
+            if (aIdx < cluster.intraGapsPx.size) {
+                cursorX -= cluster.intraGapsPx[aIdx] * scaleX
+            }
+        }
+        if (cIdx < clusterGapCount) {
+            cursorX -= interClusterGapPx * scaleX
+        }
+    }
+    return positioned to scaleX
+}
+
+/**
+ * Off-main-thread exact 15-line Madinah Mushaf layout engine.
+ * - Pre-computes balanced Knuth-Plass-style DP line breaks and per-word X coordinates.
+ * - Justifies EVERY full line from line 1 through line 15 flush edge-to-edge (leaving only
+ *   genuinely short surah-ending lines < 45% width naturally right-aligned, and ceremonial
+ *   pages 1–2 / short end-of-Juz-Amma pages centered).
+ * - Uses bold KFGQPC text metrics (`isFakeBoldText = true` + micro-stroke) so rendered glyphs
+ *   never clip or overflow.
+ * - Reserves exact inline width for the large multi-colored Rub' Al-Hizb Canvas star.
+ */
+private fun computeAndCacheMushafCanvasLayout(
+    context: Context,
+    pageNumber: Int,
+    verses: List<OfflineVerse>,
+    widthPx: Int,
+    heightPx: Int,
+    fontOffsetHalfSteps: Int
+): MushafCanvasPageLayout {
+    val safeW = widthPx.coerceAtLeast(100)
+    val safeH = heightPx.coerceAtLeast(100)
+    val cacheKey = MushafCanvasLayoutKey(pageNumber, safeW, safeH, fontOffsetHalfSteps)
+    mushafCanvasLayoutCache[cacheKey]?.let { return it }
+
+    val rawGroups = getOrBuildRawSurahGroups(pageNumber, verses)
+    if (rawGroups.isEmpty()) {
+        return MushafCanvasPageLayout(
+            pageNumber = pageNumber,
+            widthPx = safeW,
+            heightPx = safeH,
+            fontOffsetHalfSteps = fontOffsetHalfSteps,
+            fontSizePx = 40f,
+            rowHeightPx = safeH / 15f,
+            isCenteredShortPage = false,
+            slots = emptyList()
+        )
+    }
+
+    val dm = context.resources.displayMetrics
+    val density = dm.density.coerceAtLeast(1f)
+    val scaledDensity = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 1f, dm).coerceAtLeast(density)
+    val reservedHeaderSlots = rawGroups.sumOf { (if (it.hasBanner) 1 else 0) + (if (it.hasBasmalah) 1 else 0) }
+    val totalRawWords = rawGroups.sumOf { it.rawClusters.size }
+    val isCenteredShortPage = (pageNumber <= 2) ||
+        (totalRawWords <= 40) ||
+        (reservedHeaderSlots >= 6 && totalRawWords <= 72)
+
+    val verticalSafePadPx = (4f * density)
+    val usableHeightPx = (safeH - verticalSafePadPx).coerceAtLeast(safeH * 0.8f)
+    val targetTotalRows = 15
+    val standardRowHeightPx = usableHeightPx / targetTotalRows.toFloat()
+    val targetTextLines = (targetTotalRows - reservedHeaderSlots).coerceAtLeast(1)
+    val fontOffsetSp = fontOffsetHalfSteps * 0.5f
+
+    val maxFontPxByRow = standardRowHeightPx * 0.56f
+    val maxSp = when {
+        pageNumber <= 2 -> (maxFontPxByRow / scaledDensity).coerceIn(18f, 27.5f)
+        isCenteredShortPage -> (maxFontPxByRow / scaledDensity).coerceIn(20f, 30.0f)
+        else -> (maxFontPxByRow / scaledDensity).coerceIn(16f, 29.0f)
+    }
+    val minSp = 10.5f
+
+    fun measureAllGroupsAt(candidateSp: Float): Pair<List<List<MushafAtomCluster>>, Float> {
+        val fontPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, candidateSp, dm)
+        val wordPaint = createBoldMushafWordPaint(context, fontPx)
+        val rosettePaint = createMushafRosettePaint(context, fontPx)
+        val rubStarW = fontPx * 1.36f
+        val baseSpace = (wordPaint.measureText(" ") * 0.90f).coerceAtLeast(fontPx * 0.16f)
+        val measured = rawGroups.map { g ->
+            measureGroupClusters(g, wordPaint, rosettePaint, rubStarW, baseSpace)
+        }
+        return measured to baseSpace
+    }
+
+    fun greedyLineTotalAt(candidateSp: Float): Int {
+        val (measuredGroups, baseSpace) = measureAllGroupsAt(candidateSp)
+        var total = 0
+        for (clusters in measuredGroups) {
+            total += greedyPackClustersIntoLines(clusters, safeW.toFloat(), baseSpace).size
+        }
+        return total
+    }
+
+    // Fast 10-step binary search for the largest font size that fits inside exact 15-line grid
+    val autoFitSp = if (isCenteredShortPage) {
+        var lo = minSp
+        var hi = maxSp
+        var best = lo
+        val maxCenteredLines = if (pageNumber <= 2) 10 else targetTextLines
+        if (greedyLineTotalAt(hi) <= maxCenteredLines) {
+            best = hi
+        } else {
+            repeat(9) {
+                val mid = (lo + hi) * 0.5f
+                if (greedyLineTotalAt(mid) <= maxCenteredLines) {
+                    best = mid
+                    lo = mid
+                } else {
+                    hi = mid
+                }
+            }
+        }
+        best
+    } else {
+        var lo = minSp
+        var hi = maxSp
+        var best = lo
+        if (greedyLineTotalAt(hi) <= targetTextLines) {
+            best = hi
+        } else {
+            repeat(10) {
+                val mid = (lo + hi) * 0.5f
+                if (greedyLineTotalAt(mid) <= targetTextLines) {
+                    best = mid
+                    lo = mid
+                } else {
+                    hi = mid
+                }
+            }
+        }
+        best
+    }
+
+    val finalFontSp = if (fontOffsetHalfSteps == 0) {
+        autoFitSp
+    } else {
+        (autoFitSp + fontOffsetSp).coerceIn(11f, 34f)
+    }
+    val finalFontPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, finalFontSp, dm)
+    val wordPaint = createBoldMushafWordPaint(context, finalFontPx)
+    val fm = wordPaint.fontMetrics
+    val textCenterOffset = -(fm.ascent + fm.descent) * 0.5f
+    val (measuredGroups, baseSpacePx) = measureAllGroupsAt(finalFontSp)
+
+    val groupLinesList: List<List<List<MushafAtomCluster>>>
+    if (!isCenteredShortPage && fontOffsetHalfSteps == 0) {
+        val naturalCounts = IntArray(measuredGroups.size)
+        val clusterCounts = IntArray(measuredGroups.size)
+        for (i in measuredGroups.indices) {
+            naturalCounts[i] = greedyPackClustersIntoLines(measuredGroups[i], safeW.toFloat(), baseSpacePx).size
+            clusterCounts[i] = measuredGroups[i].size
+        }
+        val targetAlloc = allocateTargetLinesForGroups(naturalCounts, clusterCounts, targetTextLines)
+        groupLinesList = measuredGroups.mapIndexed { idx, clusters ->
+            val targetForGroup = targetAlloc[idx].coerceAtLeast(1)
+            val dpLines = partitionClustersIntoExactLinesDp(
+                clusters = clusters,
+                maxLineWidthPx = safeW.toFloat(),
+                baseSpacePx = baseSpacePx,
+                targetLines = targetForGroup
+            )
+            // Keep greedy only if DP couldn't partition
+            if (dpLines.isEmpty()) greedyPackClustersIntoLines(clusters, safeW.toFloat(), baseSpacePx) else dpLines
+        }
+    } else {
+        groupLinesList = measuredGroups.map { clusters ->
+            val greedy = greedyPackClustersIntoLines(clusters, safeW.toFloat(), baseSpacePx)
+            if (isCenteredShortPage && greedy.size >= 2) {
+                partitionClustersIntoExactLinesDp(
+                    clusters = clusters,
+                    maxLineWidthPx = safeW.toFloat(),
+                    baseSpacePx = baseSpacePx,
+                    targetLines = greedy.size
+                )
+            } else {
+                greedy
+            }
+        }
+    }
+
+    val totalActualRows = reservedHeaderSlots + groupLinesList.sumOf { it.size }
+    val rowHeightPx = when {
+        isCenteredShortPage -> minOf(usableHeightPx / totalActualRows.coerceAtLeast(1), standardRowHeightPx * 1.24f)
+        totalActualRows > 0 -> usableHeightPx / totalActualRows.toFloat()
+        else -> standardRowHeightPx
+    }
+    val totalBlockHeightPx = totalActualRows * rowHeightPx
+    val startY = if (isCenteredShortPage) {
+        ((safeH - totalBlockHeightPx) * 0.5f).coerceAtLeast(0f)
+    } else {
+        verticalSafePadPx * 0.5f
+    }
+
+    val slots = ArrayList<MushafGridSlot>(totalActualRows)
+    var curRow = 0
+    for (gIdx in rawGroups.indices) {
+        val rawGroup = rawGroups[gIdx]
+        val groupLines = groupLinesList[gIdx]
+        if (rawGroup.hasBanner) {
+            val topY = startY + curRow * rowHeightPx
+            slots.add(
+                MushafGridSlot.BannerSlot(
+                    rowTopY = topY,
+                    rowBottomY = topY + rowHeightPx,
+                    surahNameAr = rawGroup.firstVerse.surahNameAr,
+                    revelationPlaceAr = rawGroup.firstVerse.revelationPlaceAr
+                )
+            )
+            curRow++
+        }
+        if (rawGroup.hasBasmalah) {
+            val topY = startY + curRow * rowHeightPx
+            val botY = topY + rowHeightPx
+            slots.add(
+                MushafGridSlot.BasmalahSlot(
+                    rowTopY = topY,
+                    rowBottomY = botY,
+                    baselineY = (topY + botY) * 0.5f + textCenterOffset
+                )
+            )
+            curRow++
+        }
+        for (lIdx in groupLines.indices) {
+            val lineClusters = groupLines[lIdx]
+            val topY = startY + curRow * rowHeightPx
+            val botY = topY + rowHeightPx
+            val isLastLineOfGroup = (lIdx == groupLines.lastIndex)
+            val naturalLineWidth = lineClusters.sumOf { it.totalWidthPx.toDouble() }.toFloat() +
+                (lineClusters.size - 1).coerceAtLeast(0) * baseSpacePx
+            val isShortSurahEnd = isLastLineOfGroup &&
+                rawGroup.endsSurahOnPage &&
+                naturalLineWidth < safeW * 0.45f
+
+            val (positionedAtoms, scaleX) = buildPositionedLineAtoms(
+                lineClusters = lineClusters,
+                lineWidthPx = safeW.toFloat(),
+                baseSpacePx = baseSpacePx,
+                rowTopY = topY,
+                rowBottomY = botY,
+                isCenteredShortPage = isCenteredShortPage,
+                isShortSurahEndLine = isShortSurahEnd
+            )
+            slots.add(
+                MushafGridSlot.TextLineSlot(
+                    rowTopY = topY,
+                    rowBottomY = botY,
+                    baselineY = (topY + botY) * 0.5f + textCenterOffset,
+                    atoms = positionedAtoms,
+                    textScaleX = scaleX
+                )
+            )
+            curRow++
+        }
+    }
+
+    val layout = MushafCanvasPageLayout(
+        pageNumber = pageNumber,
+        widthPx = safeW,
+        heightPx = safeH,
+        fontOffsetHalfSteps = fontOffsetHalfSteps,
+        fontSizePx = finalFontPx,
+        rowHeightPx = rowHeightPx,
+        isCenteredShortPage = isCenteredShortPage,
+        slots = slots
+    )
+    mushafCanvasLayoutCache[cacheKey] = layout
+    return layout
 }
 
 private fun measureMushafGroupLineCount(
@@ -4471,9 +5375,18 @@ internal fun MushafPageContent(
     val firstVerse = verses.firstOrNull()
     val lastVerse = verses.lastOrNull()
     val surahName = firstVerse?.surahNameAr ?: ""
+    val newRubVerseOnPage = remember(verses) {
+        verses.firstOrNull { it.startsNewRub && !(it.surahNumber == 1 && it.ayahNumber == 1) }
+    }
+    val headerRubVerse = newRubVerseOnPage ?: firstVerse
     val juzNumber = lastVerse?.juz ?: firstVerse?.juz ?: (((pageNumber - 1) / 20) + 1).coerceIn(1, 30)
-    val hizbNumber = lastVerse?.hizb ?: firstVerse?.hizb ?: 1
-    val currentRubInHizb = lastVerse?.rubInHizb ?: firstVerse?.rubInHizb ?: 1
+    val hizbNumber = headerRubVerse?.hizb ?: lastVerse?.hizb ?: firstVerse?.hizb ?: 1
+    val currentRubInHizb = headerRubVerse?.rubInHizb ?: lastVerse?.rubInHizb ?: firstVerse?.rubInHizb ?: 1
+    val headerRubNumber = ((hizbNumber - 1) * 4 + currentRubInHizb).coerceIn(1, 240)
+    val headerRubFractionLabel = remember(currentRubInHizb) {
+        rubFractionShortLabel(currentRubInHizb)
+    }
+    val hasNewRubOnPage = newRubVerseOnPage != null
     val hasSajdahOnPage = remember(verses) {
         verses.any { it.isSajda || SAJDAH_VERSE_KEYS.contains("${it.surahNumber}:${it.ayahNumber}") }
     }
@@ -4515,35 +5428,76 @@ internal fun MushafPageContent(
                     .weight(1f)
                     .padding(end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Text(
                     text = "سُورَةُ $surahName",
                     fontFamily = AmiriFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
+                    fontSize = 12.5.sp,
                     color = palette.accent,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
 
                 Text(
                     text = "ج$juzNumber • ح$hizbNumber",
                     fontFamily = AmiriFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.5.sp,
                     color = palette.secondaryInk,
                     maxLines = 1,
                     softWrap = false
                 )
+
+                val rubGoldColor = if (isNightMode) Color(0xFFD4AF37) else Color(0xFFB8860B)
+                val rubBadgeBg = if (hasNewRubOnPage) {
+                    rubGoldColor.copy(alpha = if (isNightMode) 0.22f else 0.14f)
+                } else {
+                    Color.Transparent
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .background(rubBadgeBg, RoundedCornerShape(6.dp))
+                        .padding(horizontal = if (hasNewRubOnPage) 4.dp else 0.dp, vertical = 1.dp)
+                ) {
+                    if (hasNewRubOnPage) {
+                        RubAlHizbStarIcon(
+                            isNightMode = isNightMode,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    } else {
+                        Text(
+                            text = "•",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = rubGoldColor,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Text(
+                        text = "الربع $headerRubNumber ($headerRubFractionLabel)",
+                        fontFamily = AmiriFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                        color = if (hasNewRubOnPage) rubGoldColor else palette.secondaryInk,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
 
                 if (hasSajdahOnPage) {
                     Text(
                         text = "۩ سجدة",
                         fontFamily = AmiriFontFamily,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 10.5.sp,
+                        fontSize = 10.sp,
                         color = divineNameColor,
                         maxLines = 1,
                         softWrap = false
@@ -4672,29 +5626,13 @@ internal fun MushafPageContent(
 
         Spacer(modifier = Modifier.height(3.dp))
 
-        // 2. Main Single-Screen 15-Line Mushaf Viewport (ZERO vertical scrolling)
+        // 2. Main Single-Screen Exact 15-Line Justified Bold Mushaf Canvas (ZERO vertical scrolling, ZERO reflow on tap)
         if (!isAyahByAyahMode) {
-            val pageData by produceState<LightweightMushafPageData?>(
-                initialValue = getCachedLightweightMushafPageIfPresent(pageNumber, isNightMode),
-                key1 = pageNumber,
-                key2 = isNightMode,
-                key3 = verses
-            ) {
-                if (value == null || value?.pageNumber != pageNumber || value?.isNightMode != isNightMode) {
-                    value = withContext(Dispatchers.Default) {
-                        getOrBuildLightweightMushafPage(
-                            pageNumber = pageNumber,
-                            verses = verses,
-                            palette = palette
-                        )
-                    }
-                }
-            }
-
             val density = LocalDensity.current
             val horizontalSafeInsetDp = 4.dp
             val horizontalSafeInsetPx = with(density) { horizontalSafeInsetDp.toPx().toInt() }.coerceAtLeast(4)
-            val activeData = pageData
+            val fontOffsetHalfSteps = (fontSliderOffsetSp * 2f).toInt()
+            var lastValidLayout by remember(pageNumber) { mutableStateOf<MushafCanvasPageLayout?>(null) }
 
             BoxWithConstraints(
                 modifier = Modifier
@@ -4715,221 +5653,328 @@ internal fun MushafPageContent(
                     }
                 }
 
-                if (activeData != null && textWrapWidthPx > 0 && maxHeightPx > 0) {
-                    val fitResult = remember(pageNumber, activeData, textWrapWidthPx, maxHeightPx) {
-                        computeAndCacheMushafPageFit(
-                            context = context,
-                            pageNumber = pageNumber,
-                            pageData = activeData,
-                            versesCount = verses.size,
-                            textWrapWidthPx = textWrapWidthPx,
-                            availableHeightPx = maxHeightPx
-                        )
+                val cachedImmediate = remember(pageNumber, textWrapWidthPx, maxHeightPx, fontOffsetHalfSteps) {
+                    getCachedMushafCanvasLayoutIfPresent(pageNumber, textWrapWidthPx, maxHeightPx, fontOffsetHalfSteps)
+                }
+                if (cachedImmediate != null && lastValidLayout !== cachedImmediate) {
+                    SideEffect { lastValidLayout = cachedImmediate }
+                }
+
+                val computedLayout by produceState<MushafCanvasPageLayout?>(
+                    initialValue = cachedImmediate ?: lastValidLayout,
+                    key1 = pageNumber,
+                    key2 = textWrapWidthPx,
+                    key3 = maxHeightPx * 100 + (fontOffsetHalfSteps + 50)
+                ) {
+                    val hit = getCachedMushafCanvasLayoutIfPresent(pageNumber, textWrapWidthPx, maxHeightPx, fontOffsetHalfSteps)
+                    if (hit != null) {
+                        value = hit
+                        lastValidLayout = hit
+                    } else if (verses.isNotEmpty() && textWrapWidthPx > 100 && maxHeightPx > 100) {
+                        // Keep previous cached layout visible cleanly for 1 frame while computing off the main thread
+                        if (lastValidLayout != null) {
+                            value = lastValidLayout
+                        }
+                        val appCtx = context.applicationContext
+                        val newLayout = withContext(Dispatchers.Default) {
+                            computeAndCacheMushafCanvasLayout(
+                                context = appCtx,
+                                pageNumber = pageNumber,
+                                verses = verses,
+                                widthPx = textWrapWidthPx,
+                                heightPx = maxHeightPx,
+                                fontOffsetHalfSteps = fontOffsetHalfSteps
+                            )
+                        }
+                        value = newLayout
+                        lastValidLayout = newLayout
+                    }
+                }
+
+                val activeLayout = cachedImmediate ?: computedLayout ?: lastValidLayout
+                if (activeLayout != null && activeLayout.slots.isNotEmpty()) {
+                    val bookmarkedKey = remember(bookmarkedSurah, bookmarkedAyah, verses) {
+                        if (bookmarkedAyah > 0 && bookmarkedSurah.isNotBlank()) {
+                            verses.firstOrNull {
+                                it.surahNameAr == bookmarkedSurah && it.ayahNumber == bookmarkedAyah
+                            }?.let { "${it.surahNumber}:${it.ayahNumber}" }
+                        } else null
+                    }
+                    val selectedKey = selectedVerse?.let { "${it.surahNumber}:${it.ayahNumber}" }
+                    val wordPaint = remember(activeLayout.fontSizePx, context) {
+                        createBoldMushafWordPaint(context, activeLayout.fontSizePx)
+                    }
+                    val rosettePaint = remember(activeLayout.fontSizePx, context) {
+                        createMushafRosettePaint(context, activeLayout.fontSizePx)
+                    }
+                    val bannerTextSizePx = with(density) { 14.sp.toPx() }
+                    val bannerPaint = remember(bannerTextSizePx, context) {
+                        createSurahBannerPaint(context, bannerTextSizePx)
+                    }
+                    val basmalahPaint = remember(activeLayout.fontSizePx, context) {
+                        createBoldMushafWordPaint(context, activeLayout.fontSizePx * 0.94f).apply {
+                            textAlign = Paint.Align.CENTER
+                        }
                     }
 
-                    val isCenteredShortPage = fitResult.isCenteredShortPage
-                    val displayFontSp = if (fontSliderOffsetSp == 0f) {
-                        fitResult.fontSizeSp
-                    } else {
-                        (fitResult.fontSizeSp + fontSliderOffsetSp).coerceIn(11f, 34f)
-                    }
-                    val displayLineHeightMult = if (fontSliderOffsetSp > 0f) {
-                        (fitResult.lineHeightMultiplier - 0.06f).coerceAtLeast(1.38f)
-                    } else {
-                        fitResult.lineHeightMultiplier
-                    }
+                    val currentLayoutRef by rememberUpdatedState(activeLayout)
+                    val currentVersesRef by rememberUpdatedState(verses)
+                    val currentOnVerseClicked by rememberUpdatedState(onVerseClicked)
+                    val currentOnVerseDoubleTapped by rememberUpdatedState(onVerseDoubleTapped)
+                    val currentOnWordLongPressed by rememberUpdatedState(onWordLongPressed)
+                    val highlightCornerPx = with(density) { 5.dp.toPx() }
+                    val bannerRadiusPx = with(density) { 6.dp.toPx() }
+                    val bannerBorderPx = with(density) { 0.8.dp.toPx() }
+                    val bannerVertInsetPx = with(density) { 3.dp.toPx() }
+                    val tapSlopXPx = with(density) { 6.dp.toPx() }
 
-                    val bodyStyle = remember(displayFontSp, displayLineHeightMult, isCenteredShortPage) {
-                        TextStyle(
-                            fontFamily = MushafQuranFontFamily,
-                            fontWeight = FontWeight.Normal,
-                            fontSize = displayFontSp.sp,
-                            lineHeight = (displayFontSp * displayLineHeightMult).sp,
-                            fontFeatureSettings = QURAN_OPENTYPE_FONT_FEATURES,
-                            platformStyle = PlatformTextStyle(includeFontPadding = false),
-                            lineHeightStyle = LineHeightStyle(
-                                alignment = LineHeightStyle.Alignment.Center,
-                                trim = LineHeightStyle.Trim.None
-                            ),
-                            textAlign = if (isCenteredShortPage) TextAlign.Center else TextAlign.Justify,
-                            textDirection = TextDirection.Rtl,
-                            lineBreak = LineBreak.Paragraph,
-                            hyphens = Hyphens.None
-                        )
-                    }
-
-                    val basmalahStyle = remember(displayFontSp) {
-                        TextStyle(
-                            fontFamily = MushafQuranFontFamily,
-                            fontWeight = FontWeight.Normal,
-                            fontSize = (displayFontSp * 0.92f).sp,
-                            lineHeight = (displayFontSp * 0.92f * 1.44f).sp,
-                            fontFeatureSettings = QURAN_OPENTYPE_FONT_FEATURES,
-                            platformStyle = PlatformTextStyle(includeFontPadding = false),
-                            textAlign = TextAlign.Center,
-                            textDirection = TextDirection.Rtl
-                        )
-                    }
-
-                    Column(
+                    Canvas(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = horizontalSafeInsetDp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(
-                            if (isCenteredShortPage) 8.dp else 5.dp,
-                            Alignment.CenterVertically
-                        )
-                    ) {
-                        for (group in activeData.groups) {
-                            val firstV = group.firstVerse
-                            if (firstV.ayahNumber == 1) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 34.dp, max = 40.dp)
-                                        .background(headerSurfaceColor, RoundedCornerShape(6.dp))
-                                        .border(0.8.dp, palette.borderAccent, RoundedCornerShape(6.dp))
-                                        .padding(vertical = 3.dp, horizontal = 10.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "سُورَةُ ${firstV.surahNameAr} • ${firstV.revelationPlaceAr}",
-                                        fontFamily = AmiriFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 14.sp,
-                                        color = palette.accent,
-                                        textAlign = TextAlign.Center,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                if (firstV.surahNumber != 1 && firstV.surahNumber != 9) {
-                                    Text(
-                                        text = "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ",
-                                        style = basmalahStyle,
-                                        color = palette.accent,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                            }
-
-                            val displayGroupText = remember(
-                                group.text,
-                                palette,
-                                bookmarkedSurah,
-                                bookmarkedAyah,
-                                memorizedAyahKeys,
-                                focusedReadingVerseKey,
-                                selectedVerse,
-                                activeWordKey,
-                                activeWordHighlightColor
-                            ) {
-                                applyLightweightHighlights(
-                                    baseText = group.text,
-                                    versesInGroup = group.verses,
-                                    palette = palette,
-                                    bookmarkedSurah = bookmarkedSurah,
-                                    bookmarkedAyah = bookmarkedAyah,
-                                    memorizedAyahKeys = memorizedAyahKeys,
-                                    focusedReadingVerseKey = focusedReadingVerseKey,
-                                    selectedVerse = selectedVerse,
-                                    activeWordKey = activeWordKey,
-                                    activeWordHighlightColor = activeWordHighlightColor
-                                )
-                            }
-
-                            var groupTextLayout by remember(displayGroupText) { mutableStateOf<TextLayoutResult?>(null) }
-                            val currentGroupText by rememberUpdatedState(displayGroupText)
-                            val currentGroupVerses by rememberUpdatedState(group.verses)
-                            val currentOnVerseClicked by rememberUpdatedState(onVerseClicked)
-                            val currentOnVerseDoubleTapped by rememberUpdatedState(onVerseDoubleTapped)
-                            val currentOnWordLongPressed by rememberUpdatedState(onWordLongPressed)
-
-                            Text(
-                                text = displayGroupText,
-                                color = palette.quranInk,
-                                style = bodyStyle,
-                                onTextLayout = { groupTextLayout = it },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .pointerInput(group.verses) {
-                                        detectTapGestures(
-                                            onTap = { tapOffset ->
-                                                val layout = groupTextLayout ?: return@detectTapGestures
-                                                val activeText = currentGroupText
-                                                val charOffset = layout.getOffsetForPosition(tapOffset)
-                                                    .coerceIn(0, activeText.length)
-                                                activeText.getStringAnnotations(
-                                                    tag = "AYAH_TAP",
-                                                    start = (charOffset - 1).coerceAtLeast(0),
-                                                    end = (charOffset + 1).coerceAtMost(activeText.length)
-                                                ).firstOrNull()?.let { annotation ->
-                                                    val parts = annotation.item.split(":")
-                                                    val sNum = parts.getOrNull(0)?.toIntOrNull()
-                                                    val aNum = parts.getOrNull(1)?.toIntOrNull()
-                                                    val matched = currentGroupVerses.find {
-                                                        it.surahNumber == sNum && it.ayahNumber == aNum
-                                                    }
-                                                    if (matched != null) {
-                                                        currentOnVerseClicked(matched)
-                                                    }
-                                                }
-                                            },
-                                            onDoubleTap = { tapOffset ->
-                                                val layout = groupTextLayout ?: return@detectTapGestures
-                                                val activeText = currentGroupText
-                                                val charOffset = layout.getOffsetForPosition(tapOffset)
-                                                    .coerceIn(0, activeText.length)
-                                                activeText.getStringAnnotations(
-                                                    tag = "AYAH_TAP",
-                                                    start = (charOffset - 1).coerceAtLeast(0),
-                                                    end = (charOffset + 1).coerceAtMost(activeText.length)
-                                                ).firstOrNull()?.let { annotation ->
-                                                    val parts = annotation.item.split(":")
-                                                    val sNum = parts.getOrNull(0)?.toIntOrNull()
-                                                    val aNum = parts.getOrNull(1)?.toIntOrNull()
-                                                    val matched = currentGroupVerses.find {
-                                                        it.surahNumber == sNum && it.ayahNumber == aNum
-                                                    }
-                                                    if (matched != null) {
-                                                        currentOnVerseDoubleTapped(matched)
-                                                    }
-                                                }
-                                            },
-                                            onLongPress = { longPressOffset ->
-                                                val layout = groupTextLayout ?: return@detectTapGestures
-                                                val activeText = currentGroupText
-                                                val charOffset = layout.getOffsetForPosition(longPressOffset)
-                                                    .coerceIn(0, activeText.length)
-                                                val minSearch = (charOffset - 2).coerceAtLeast(0)
-                                                val maxSearch = (charOffset + 2).coerceAtMost(activeText.length)
-                                                val wordAnnotation = activeText.getStringAnnotations(
-                                                    tag = "WORD_TAP",
-                                                    start = charOffset,
-                                                    end = charOffset
-                                                ).firstOrNull() ?: activeText.getStringAnnotations(
-                                                    tag = "WORD_TAP",
-                                                    start = minSearch,
-                                                    end = maxSearch
-                                                ).firstOrNull()
-
-                                                if (wordAnnotation != null) {
-                                                    val segments = wordAnnotation.item.split("|", limit = 3)
-                                                    val keyParts = segments.getOrNull(0)?.split(":") ?: emptyList()
-                                                    val sNum = keyParts.getOrNull(0)?.toIntOrNull()
-                                                    val aNum = keyParts.getOrNull(1)?.toIntOrNull()
-                                                    val wIdx = keyParts.getOrNull(2)?.toIntOrNull()
-                                                    val totalW = segments.getOrNull(1)?.toIntOrNull() ?: 1
-                                                    val wText = segments.getOrNull(2).orEmpty()
-                                                    if (sNum != null && aNum != null && wIdx != null && wText.isNotBlank()) {
-                                                        currentOnWordLongPressed(sNum, aNum, wIdx, totalW, wText)
-                                                    }
+                            .fillMaxSize()
+                            .padding(horizontal = horizontalSafeInsetDp)
+                            .pointerInput(pageNumber) {
+                                fun findAtomAt(offset: Offset): MushafPositionedAtom? {
+                                    val layout = currentLayoutRef
+                                    val scaleToLayoutX = if (size.width > 0 && layout.widthPx > 0) {
+                                        layout.widthPx.toFloat() / size.width.toFloat()
+                                    } else 1f
+                                    val scaleToLayoutY = if (size.height > 0 && layout.heightPx > 0) {
+                                        layout.heightPx.toFloat() / size.height.toFloat()
+                                    } else 1f
+                                    val y = offset.y * scaleToLayoutY
+                                    val x = offset.x * scaleToLayoutX
+                                    for (slot in layout.slots) {
+                                        if (slot is MushafGridSlot.TextLineSlot && y >= slot.rowTopY && y <= slot.rowBottomY) {
+                                            // Exact hit first
+                                            for (atom in slot.atoms) {
+                                                if (x >= atom.xLeft - tapSlopXPx && x <= atom.xRight + tapSlopXPx) {
+                                                    return atom
                                                 }
                                             }
+                                            // Nearest atom on the same line fallback
+                                            var nearest: MushafPositionedAtom? = null
+                                            var minDist = Float.MAX_VALUE
+                                            for (atom in slot.atoms) {
+                                                val center = (atom.xLeft + atom.xRight) * 0.5f
+                                                val d = kotlin.math.abs(x - center)
+                                                if (d < minDist) {
+                                                    minDist = d
+                                                    nearest = atom
+                                                }
+                                            }
+                                            return nearest
+                                        }
+                                    }
+                                    return null
+                                }
+
+                                detectTapGestures(
+                                    onTap = { tapOffset ->
+                                        val atom = findAtomAt(tapOffset) ?: return@detectTapGestures
+                                        val matched = currentVersesRef.find {
+                                            it.surahNumber == atom.raw.surahNumber && it.ayahNumber == atom.raw.ayahNumber
+                                        }
+                                        if (matched != null) {
+                                            currentOnVerseClicked(matched)
+                                        }
+                                    },
+                                    onDoubleTap = { tapOffset ->
+                                        val atom = findAtomAt(tapOffset) ?: return@detectTapGestures
+                                        val matched = currentVersesRef.find {
+                                            it.surahNumber == atom.raw.surahNumber && it.ayahNumber == atom.raw.ayahNumber
+                                        }
+                                        if (matched != null) {
+                                            currentOnVerseDoubleTapped(matched)
+                                        }
+                                    },
+                                    onLongPress = { longPressOffset ->
+                                        val atom = findAtomAt(longPressOffset) ?: return@detectTapGestures
+                                        val wKey = atom.raw.wordKey
+                                        if (wKey.isNotEmpty() && atom.raw.coreWord.isNotBlank()) {
+                                            val parts = wKey.split(":")
+                                            val sNum = parts.getOrNull(0)?.toIntOrNull()
+                                            val aNum = parts.getOrNull(1)?.toIntOrNull()
+                                            val wIdx = parts.getOrNull(2)?.toIntOrNull()
+                                            if (sNum != null && aNum != null && wIdx != null) {
+                                                currentOnWordLongPressed(
+                                                    sNum,
+                                                    aNum,
+                                                    wIdx,
+                                                    atom.raw.totalWordsInAyah,
+                                                    atom.raw.coreWord
+                                                )
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                    ) {
+                        val layout = activeLayout
+                        val canvasW = size.width
+                        val canvasH = size.height
+                        val layoutScaleX = if (layout.widthPx > 0) canvasW / layout.widthPx.toFloat() else 1f
+                        val layoutScaleY = if (layout.heightPx > 0) canvasH / layout.heightPx.toFloat() else 1f
+                        val xOffset = 0f
+                        val quranInkArgb = palette.quranInk.toArgb()
+                        val divineInkArgb = palette.divineName.toArgb()
+                        val waqfInkArgb = palette.waqfMark.toArgb()
+                        val ayahMarkerArgb = palette.ayahMarker.toArgb()
+                        val activeWordTextArgb = palette.activeWordText.toArgb()
+                        val accentArgb = palette.accent.toArgb()
+                        val rubStarRadius = minOf(layout.fontSizePx * 0.64f, layout.rowHeightPx * 0.44f)
+                        val bannerStarRadius = minOf(layout.rowHeightPx * 0.30f, 12f * density)
+                        val highlightVertPad = (layout.rowHeightPx * 0.08f)
+
+                        // Pass 1: Background highlight rectangles (ZERO reflow on tap/select/bookmark/word)
+                        for (slot in layout.slots) {
+                            if (slot !is MushafGridSlot.TextLineSlot) continue
+                            val lineAtoms = slot.atoms
+                            var i = 0
+                            while (i < lineAtoms.size) {
+                                val first = lineAtoms[i]
+                                val key = first.raw.tagKey
+                                val bgColor = when {
+                                    focusedReadingVerseKey == key -> palette.focusBg
+                                    selectedKey == key -> palette.selectedBg
+                                    bookmarkedKey == key -> palette.bookmarkBg
+                                    memorizedAyahKeys.contains(key) -> palette.memorizedBg
+                                    else -> Color.Transparent
+                                }
+                                // Merge consecutive atoms of the same ayah into one smooth rounded highlight rect
+                                var j = i
+                                var minX = first.xLeft
+                                var maxX = first.xRight
+                                while (j + 1 < lineAtoms.size && lineAtoms[j + 1].raw.tagKey == key) {
+                                    j++
+                                    val nextA = lineAtoms[j]
+                                    if (nextA.xLeft < minX) minX = nextA.xLeft
+                                    if (nextA.xRight > maxX) maxX = nextA.xRight
+                                }
+                                if (bgColor != Color.Transparent) {
+                                    drawRoundRect(
+                                        color = bgColor,
+                                        topLeft = Offset(minX * layoutScaleX + xOffset - 2f, (slot.rowTopY + highlightVertPad) * layoutScaleY),
+                                        size = Size((maxX - minX) * layoutScaleX + 4f, ((slot.rowBottomY - slot.rowTopY - highlightVertPad * 2f) * layoutScaleY).coerceAtLeast(4f)),
+                                        cornerRadius = CornerRadius(highlightCornerPx, highlightCornerPx)
+                                    )
+                                }
+                                i = j + 1
+                            }
+
+                            if (activeWordKey != null) {
+                                for (atom in lineAtoms) {
+                                    if (atom.raw.wordKey == activeWordKey && activeWordHighlightColor != Color.Transparent) {
+                                        drawRoundRect(
+                                            color = activeWordHighlightColor,
+                                            topLeft = Offset(atom.xLeft * layoutScaleX + xOffset - 3f, (slot.rowTopY + highlightVertPad) * layoutScaleY),
+                                            size = Size((atom.xRight - atom.xLeft) * layoutScaleX + 6f, ((slot.rowBottomY - slot.rowTopY - highlightVertPad * 2f) * layoutScaleY).coerceAtLeast(4f)),
+                                            cornerRadius = CornerRadius(highlightCornerPx, highlightCornerPx)
                                         )
                                     }
-                            )
+                                }
+                            }
+                        }
+
+                        // Pass 2: Banners, Basmalah, Bold Quran text, Rosettes, and Multi-Colored Rub' Al-Hizb Stars
+                        for (slot in layout.slots) {
+                            when (slot) {
+                                is MushafGridSlot.BannerSlot -> {
+                                    val bTop = (slot.rowTopY + bannerVertInsetPx) * layoutScaleY
+                                    val bHeight = ((slot.rowBottomY - slot.rowTopY - bannerVertInsetPx * 2f) * layoutScaleY).coerceAtLeast(18f)
+                                    val bCenterY = bTop + bHeight * 0.5f
+                                    drawRoundRect(
+                                        color = headerSurfaceColor,
+                                        topLeft = Offset(0f, bTop),
+                                        size = Size(canvasW, bHeight),
+                                        cornerRadius = CornerRadius(bannerRadiusPx, bannerRadiusPx)
+                                    )
+                                    drawRoundRect(
+                                        color = palette.borderAccent,
+                                        topLeft = Offset(0f, bTop),
+                                        size = Size(canvasW, bHeight),
+                                        cornerRadius = CornerRadius(bannerRadiusPx, bannerRadiusPx),
+                                        style = Stroke(width = bannerBorderPx)
+                                    )
+                                    val starInsetX = bannerStarRadius + 10f * density
+                                    drawRubAlHizbStarOnCanvas(
+                                        cx = starInsetX,
+                                        cy = bCenterY,
+                                        radius = bannerStarRadius,
+                                        isNightMode = isNightMode
+                                    )
+                                    drawRubAlHizbStarOnCanvas(
+                                        cx = canvasW - starInsetX,
+                                        cy = bCenterY,
+                                        radius = bannerStarRadius,
+                                        isNightMode = isNightMode
+                                    )
+                                    drawIntoCanvas { c ->
+                                        bannerPaint.color = accentArgb
+                                        val bFm = bannerPaint.fontMetrics
+                                        val bBaseY = bCenterY - (bFm.ascent + bFm.descent) * 0.5f
+                                        c.nativeCanvas.drawText(
+                                            "سُورَةُ ${slot.surahNameAr} • ${slot.revelationPlaceAr}",
+                                            canvasW * 0.5f,
+                                            bBaseY,
+                                            bannerPaint
+                                        )
+                                    }
+                                }
+
+                                is MushafGridSlot.BasmalahSlot -> {
+                                    drawIntoCanvas { c ->
+                                        basmalahPaint.color = accentArgb
+                                        c.nativeCanvas.drawText(
+                                            "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ",
+                                            canvasW * 0.5f,
+                                            slot.baselineY * layoutScaleY,
+                                            basmalahPaint
+                                        )
+                                    }
+                                }
+
+                                is MushafGridSlot.TextLineSlot -> {
+                                    val starCenterY = (slot.rowTopY + slot.rowBottomY) * 0.5f * layoutScaleY
+                                    val scaledBaselineY = slot.baselineY * layoutScaleY
+                                    // Draw multi-colored Rub' Al-Hizb stars first
+                                    for (atom in slot.atoms) {
+                                        if (atom.raw.kind == MushafAtomKind.RUB_STAR) {
+                                            val cx = (atom.xLeft + atom.xRight) * 0.5f * layoutScaleX + xOffset
+                                            drawRubAlHizbStarOnCanvas(
+                                                cx = cx,
+                                                cy = starCenterY,
+                                                radius = minOf(rubStarRadius, rubStarRadius * layoutScaleY),
+                                                isNightMode = isNightMode
+                                            )
+                                        }
+                                    }
+                                    // Draw all words, sajda marks, and circular ayah rosettes on nativeCanvas
+                                    drawIntoCanvas { c ->
+                                        val nc = c.nativeCanvas
+                                        wordPaint.textScaleX = slot.textScaleX * layoutScaleX
+                                        rosettePaint.textScaleX = slot.textScaleX * layoutScaleX
+                                        for (atom in slot.atoms) {
+                                            if (atom.raw.kind == MushafAtomKind.RUB_STAR) continue
+                                            val isActiveWord = activeWordKey != null && atom.raw.wordKey == activeWordKey
+                                            val drawXRight = atom.xRight * layoutScaleX + xOffset
+                                            if (atom.raw.kind == MushafAtomKind.ROSETTE) {
+                                                rosettePaint.color = ayahMarkerArgb
+                                                nc.drawText(atom.raw.text, drawXRight, scaledBaselineY, rosettePaint)
+                                            } else {
+                                                wordPaint.color = when {
+                                                    isActiveWord -> activeWordTextArgb
+                                                    atom.raw.inkRole == MushafInkRole.DIVINE -> divineInkArgb
+                                                    atom.raw.inkRole == MushafInkRole.WAQF -> waqfInkArgb
+                                                    else -> quranInkArgb
+                                                }
+                                                nc.drawText(atom.raw.text, drawXRight, scaledBaselineY, wordPaint)
+                                            }
+                                        }
+                                        wordPaint.textScaleX = 1f
+                                        rosettePaint.textScaleX = 1f
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -5137,7 +6182,7 @@ internal fun MushafPageContent(
                                     onTextLayout = { ayahTextLayout = it },
                                     style = TextStyle(
                                         fontFamily = MushafQuranFontFamily,
-                                        fontWeight = FontWeight.Normal,
+                                        fontWeight = FontWeight.Bold,
                                         fontSize = clampedCardFontSp.sp,
                                         lineHeight = (clampedCardFontSp * 1.78f).sp,
                                         fontFeatureSettings = QURAN_OPENTYPE_FONT_FEATURES,
@@ -5317,9 +6362,9 @@ private fun DrawScope.drawRubAlHizbStarOnCanvas(
     accentColor: Color? = null
 ) {
     val rOuter = radius.coerceAtLeast(6f)
-    val goldColor = if (isNightMode) Color(0xFFF5D06B) else Color(0xFFC8961E)
-    val emeraldOuter = accentColor ?: if (isNightMode) Color(0xFF10B981) else Color(0xFF066C46)
-    val innerFill = if (isNightMode) Color(0xFF0D2137) else Color(0xFFFFFFFF)
+    val goldColor = if (isNightMode) Color(0xFFD4AF37) else Color(0xFFC89B2B)
+    val amberLayer = accentColor ?: if (isNightMode) Color(0xFFC46210) else Color(0xFFB85D19)
+    val innerCutout = if (isNightMode) Color(0xFF16232D) else Color(0xFFFFFFFF)
 
     fun drawOctagram(r: Float, color: Color) {
         val halfSide = r * 0.7071f
@@ -5343,9 +6388,9 @@ private fun DrawScope.drawRubAlHizbStarOnCanvas(
     }
 
     drawOctagram(rOuter, goldColor)
-    drawOctagram(rOuter * 0.80f, emeraldOuter)
-    drawOctagram(rOuter * 0.56f, innerFill)
-    drawCircle(color = goldColor, radius = rOuter * 0.25f, center = androidx.compose.ui.geometry.Offset(cx, cy))
+    drawOctagram(rOuter * 0.78f, amberLayer)
+    drawOctagram(rOuter * 0.54f, innerCutout)
+    drawCircle(color = goldColor, radius = rOuter * 0.24f, center = Offset(cx, cy))
 }
 
 @Composable
