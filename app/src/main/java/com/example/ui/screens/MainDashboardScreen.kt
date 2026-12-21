@@ -176,6 +176,7 @@ fun MainDashboardScreen(
     onDeleteTrack: (String) -> Unit = {},
     onRenameTrack: (String, String) -> Unit,
     onAutoSaveStopPoint: (surah: String, ayah: Int, page: Int) -> Unit = { _, _, _ -> },
+    onSetKhatmahMarker: (surah: String, ayah: Int, page: Int) -> Unit = { _, _, _ -> },
     onLogProgress: (surah: String, ayah: Int, page: Int, pagesReadToday: Int) -> Unit,
     onStartNextKhatma: () -> Unit,
     onDismissCompletionDialog: () -> Unit
@@ -534,10 +535,11 @@ fun MainDashboardScreen(
                                 } else {
                                     track.currentPage.coerceIn(1, 604)
                                 }
-                                val targetSurahLabel = if (track.isFixedSurahWerd) {
-                                    "سورة ${track.fixedSurahName.ifBlank { track.currentSurah }} • ص $targetStartPage"
-                                } else {
-                                    "ص ${track.currentPage} • ${track.currentSurah}"
+                                val targetSurahLabel = when {
+                                    track.isFixedSurahWerd -> "سورة ${track.fixedSurahName.ifBlank { track.currentSurah }} • ص $targetStartPage"
+                                    track.isCompleted -> "مكتملة 100% • تصفح ص ${track.currentPage}"
+                                    track.currentPage != track.khatmahProgressPage -> "الختمة ص ${track.khatmahProgressPage} • تصفح ص ${track.currentPage}"
+                                    else -> "ص ${track.currentPage} • ${track.currentSurah}"
                                 }
 
                                 Card(
@@ -755,13 +757,54 @@ fun MainDashboardScreen(
                                         .padding(horizontal = 10.dp, vertical = 14.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
+                                    val displayKhatmahPage = if (activeTrack.isCompleted) 604 else activeTrack.khatmahProgressPage.coerceIn(1, 604)
+                                    val displayPercentage = if (activeTrack.isCompleted) 100.0 else metrics.progressPercentage
                                     Text(
-                                        text = "${activeTrack.trackName} • الختمة ${activeTrack.khatmaNumber}",
+                                        text = "${activeTrack.trackName} • الختمة ${activeTrack.khatmaNumber}" +
+                                            if (activeTrack.isCompleted) " (مكتملة ✓)" else "",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = EmeraldGreen,
                                         textAlign = TextAlign.Center
                                     )
+                                    if (!activeTrack.isFixedSurahWerd && (activeTrack.completedKhatmahsCount > 0 || activeTrack.currentPage != displayKhatmahPage)) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            if (activeTrack.completedKhatmahsCount > 0) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = GoldAccent.copy(alpha = 0.16f),
+                                                    border = BorderStroke(0.6.dp, GoldAccent)
+                                                ) {
+                                                    Text(
+                                                        text = "الختمات المكتملة: ${activeTrack.completedKhatmahsCount}",
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color(0xFF7A5900),
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                            if (activeTrack.currentPage != displayKhatmahPage) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = EmeraldGreen.copy(alpha = 0.10f),
+                                                    border = BorderStroke(0.6.dp, EmeraldGreen.copy(alpha = 0.4f))
+                                                ) {
+                                                    Text(
+                                                        text = "موضع الختمة: ص $displayKhatmahPage • تصفح: ص ${activeTrack.currentPage}",
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = EmeraldGreen,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
 
                                     Spacer(modifier = Modifier.height(12.dp))
 
@@ -848,7 +891,7 @@ fun MainDashboardScreen(
                                             val strokeWidth = 9.5.dp
                                             val primaryColor = EmeraldGreen
                                             val backgroundColor = GoldBorder.copy(alpha = 0.35f)
-                                            val progressSweep = (metrics.progressPercentage / 100.0 * 360.0).toFloat()
+                                            val progressSweep = (displayPercentage / 100.0 * 360.0).toFloat()
 
                                             Canvas(modifier = Modifier.fillMaxSize()) {
                                                 drawArc(
@@ -873,7 +916,7 @@ fun MainDashboardScreen(
                                                 modifier = Modifier.padding(horizontal = 8.dp)
                                             ) {
                                                 Text(
-                                                    text = "${metrics.progressPercentage}%",
+                                                    text = "${displayPercentage}%",
                                                     fontSize = 18.sp,
                                                     fontWeight = FontWeight.ExtraBold,
                                                     color = EmeraldGreen,
@@ -882,7 +925,7 @@ fun MainDashboardScreen(
                                                     softWrap = false
                                                 )
                                                 Text(
-                                                    text = "${metrics.currentPage} / 604 ص",
+                                                    text = if (activeTrack.isCompleted) "604 / 604 ص ✓" else "$displayKhatmahPage / 604 ص",
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
@@ -892,7 +935,7 @@ fun MainDashboardScreen(
                                                 )
                                                 Spacer(modifier = Modifier.height(1.dp))
                                                 Text(
-                                                    text = "متبقي ${metrics.remainingPages} ص",
+                                                    text = if (activeTrack.isCompleted) "تمت الختمة ✓" else "متبقي ${metrics.remainingPages} ص",
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     color = EmeraldGreen,
@@ -1035,6 +1078,37 @@ fun MainDashboardScreen(
                                             )
                                         }
 
+                                        if (!activeTrack.isFixedSurahWerd && activeTrack.isCompleted) {
+                                            Button(
+                                                onClick = onStartNextKhatma,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .defaultMinSize(minHeight = 44.dp)
+                                                    .testTag("start_new_khatma_button"),
+                                                shape = RoundedCornerShape(14.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = RoyalNavyDark,
+                                                    contentColor = GoldAccent
+                                                ),
+                                                border = BorderStroke(1.dp, GoldAccent)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.AutoAwesome,
+                                                    contentDescription = null,
+                                                    tint = GoldAccent,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = "بدء ختمة جديدة",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 13.sp,
+                                                    color = GoldAccent
+                                                )
+                                            }
+                                        }
+
                                         // Secondary Row: تسجيل الوقف | تصوير الصفحة
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
@@ -1147,6 +1221,8 @@ fun MainDashboardScreen(
                         externalJumpNonce = historyJumpNonce,
                         externalFocusVerseKey = historyJumpFocusKey,
                         isFixedSurahWerd = activeTrack.isFixedSurahWerd,
+                        khatmahProgressPage = if (activeTrack.isCompleted) 604 else activeTrack.khatmahProgressPage.coerceIn(1, 604),
+                        isKhatmahCompleted = activeTrack.isCompleted,
                         isFullScreen = isMushafFullScreen,
                         onToggleFullScreen = { full -> isMushafFullScreen = full },
                         onAutoSaveStopBookmark = { surah, ayah, page ->
@@ -1158,8 +1234,18 @@ fun MainDashboardScreen(
                                 onAutoSaveStopPoint(surah, ayah, page)
                             }
                         },
+                        onSetKhatmahMarker = { surah, ayah, page ->
+                            if (!activeTrack.isFixedSurahWerd) {
+                                quranTargetPage = page
+                                lastReadPage = page
+                                lastReadSurah = surah
+                                lastReadAyah = ayah
+                                onSetKhatmahMarker(surah, ayah, page)
+                            }
+                        },
                         onSaveStopBookmark = { surah, ayah, page ->
-                            onLogProgress(surah, ayah, page, (page - activeTrack.currentPage).coerceAtLeast(1))
+                            val baseKhatmahPage = if (activeTrack.isCompleted) 604 else activeTrack.khatmahProgressPage
+                            onLogProgress(surah, ayah, page, (page - baseKhatmahPage).coerceAtLeast(1))
                             if (!activeTrack.isFixedSurahWerd) {
                                 quranTargetPage = page
                                 lastReadPage = page

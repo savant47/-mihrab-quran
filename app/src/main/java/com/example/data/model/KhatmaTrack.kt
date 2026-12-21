@@ -12,5 +12,9 @@ data class KhatmaTrack(
     val isCompleted: Boolean = false,
     val isFixedSurahWerd: Boolean = false,
     val fixedSurahName: String = "",
-    val fixedSurahStartPage: Int = 1
+    val fixedSurahStartPage: Int = 1,
+    val khatmahProgressPage: Int = currentPage,
+    val khatmahProgressSurah: String = currentSurah,
+    val khatmahProgressAyah: Int = currentAyah,
+    val completedKhatmahsCount: Int = 0
 )

@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.ai.OnDeviceAiManager
 import com.example.data.KhatmaMetrics
 import com.example.data.QuranDataHelper
+import com.example.data.local.LocalKhatmaStorage
 import com.example.data.model.KhatmaTrack
 import com.example.data.model.ReadingLog
 import com.example.data.model.User
@@ -127,13 +128,10 @@ class KhatmaViewModel(application: Application) : AndroidViewModel(application) 
                         progressPercentage = activeUser.progressPercentage
                     )
 
-                val metrics = QuranDataHelper.calculateMetrics(activeTrack.currentPage)
+                val effectiveKhatmahPage = if (activeTrack.isCompleted) 604 else activeTrack.khatmahProgressPage.coerceIn(1, 604)
+                val metrics = QuranDataHelper.calculateMetrics(effectiveKhatmahPage)
                 val currentSuccess = _uiState.value as? KhatmaUiState.Success
                 val reflectionText = currentSuccess?.latestReflection ?: "مرحباً بك في محرابي (إعداد آسر الشربيني). وِردُكَ.. خلوتُكَ.. ومحرابُك. أدخل وردك اليومي للبدء بالتدبر والدعاء."
-
-                if (!activeTrack.isFixedSurahWerd && (activeTrack.currentPage >= 604 || activeTrack.isCompleted)) {
-                    _showCompletionDialog.value = true
-                }
 
                 _uiState.value = KhatmaUiState.Success(
                     user = activeUser,
@@ -152,7 +150,8 @@ class KhatmaViewModel(application: Application) : AndroidViewModel(application) 
                 val currentState = _uiState.value as? KhatmaUiState.Success
                 if (currentState != null) {
                     val activeTrack = activeTracksList.find { it.trackId == _selectedTrackId.value } ?: activeTracksList.first()
-                    val metrics = QuranDataHelper.calculateMetrics(activeTrack.currentPage)
+                    val effectiveKhatmahPage = if (activeTrack.isCompleted) 604 else activeTrack.khatmahProgressPage.coerceIn(1, 604)
+                    val metrics = QuranDataHelper.calculateMetrics(effectiveKhatmahPage)
                     _uiState.value = currentState.copy(
                         activeTrack = activeTrack,
                         tracks = activeTracksList,
@@ -175,7 +174,8 @@ class KhatmaViewModel(application: Application) : AndroidViewModel(application) 
         val track = tracks.find { it.trackId == trackId } ?: defaultTrack
         val currentState = _uiState.value as? KhatmaUiState.Success
         if (currentState != null) {
-            val metrics = QuranDataHelper.calculateMetrics(track.currentPage)
+            val effectiveKhatmahPage = if (track.isCompleted) 604 else track.khatmahProgressPage.coerceIn(1, 604)
+            val metrics = QuranDataHelper.calculateMetrics(effectiveKhatmahPage)
             _uiState.value = currentState.copy(
                 activeTrack = track,
                 metrics = metrics
@@ -241,16 +241,12 @@ class KhatmaViewModel(application: Application) : AndroidViewModel(application) 
         val safePage = page.coerceIn(1, 604)
         val safeAyah = ayah.coerceAtLeast(1)
 
+        val wasCompleted = activeTrack.isCompleted
         // 1. Immediately update UI state and persist track checkpoint BEFORE waiting for AI reflection
-        val updatedTrack = activeTrack.copy(
-            currentSurah = surah,
-            currentAyah = safeAyah,
-            currentPage = safePage,
-            completedRubCount = QuranDataHelper.pageToRub(safePage),
-            progressPercentage = (safePage.toDouble() / 604.0) * 100.0,
-            isCompleted = safePage >= 604
-        )
-        val updatedMetrics = QuranDataHelper.calculateMetrics(safePage)
+        // Forward-only: never regress khatmahProgressPage or undo completion when logging an earlier page
+        val updatedTrack = LocalKhatmaStorage.applyForwardOnlyProgress(activeTrack, surah, safeAyah, safePage)
+        val effectiveKhatmahPage = if (updatedTrack.isCompleted) 604 else updatedTrack.khatmahProgressPage.coerceIn(1, 604)
+        val updatedMetrics = QuranDataHelper.calculateMetrics(effectiveKhatmahPage)
         val updatedTracksList = _khatmaTracks.value.map {
             if (it.trackId == activeTrack.trackId) updatedTrack else it
         }
@@ -264,7 +260,7 @@ class KhatmaViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
 
-        if (safePage >= 604) {
+        if (!activeTrack.isFixedSurahWerd && !wasCompleted && updatedTrack.isCompleted) {
             _showCompletionDialog.value = true
         }
 
@@ -339,19 +335,16 @@ class KhatmaViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val clampedPage = page.coerceIn(1, 604)
+        val wasCompleted = activeTrack.isCompleted
 
-        val updatedTrack = activeTrack.copy(
-            currentSurah = surah,
-            currentAyah = ayah,
-            currentPage = clampedPage,
-            completedRubCount = QuranDataHelper.pageToRub(clampedPage),
-            progressPercentage = (clampedPage.toDouble() / 604.0) * 100.0
-        )
-        val updatedMetrics = QuranDataHelper.calculateMetrics(clampedPage)
+        val updatedTrack = LocalKhatmaStorage.applyForwardOnlyProgress(activeTrack, surah, ayah, clampedPage)
+        val effectiveKhatmahPage = if (updatedTrack.isCompleted) 604 else updatedTrack.khatmahProgressPage.coerceIn(1, 604)
+        val updatedMetrics = QuranDataHelper.calculateMetrics(effectiveKhatmahPage)
         if (currentState != null) {
             val updatedTracksList = currentState.tracks.map {
                 if (it.trackId == activeTrack.trackId) updatedTrack else it
             }
+            _khatmaTracks.value = updatedTracksList
             _uiState.value = currentState.copy(
                 activeTrack = updatedTrack,
                 tracks = updatedTracksList,
@@ -359,11 +352,58 @@ class KhatmaViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
 
+        if (!wasCompleted && updatedTrack.isCompleted) {
+            _showCompletionDialog.value = true
+        }
+
         viewModelScope.launch(Dispatchers.IO) {
             repository.updateTrackCheckpointSilently(
                 trackId = activeTrack.trackId,
                 surah = surah,
                 ayah = ayah,
+                page = clampedPage
+            )
+        }
+    }
+
+    fun setKhatmahMarkerManually(
+        surah: String,
+        ayah: Int,
+        page: Int
+    ) {
+        val currentState = _uiState.value as? KhatmaUiState.Success
+        val activeTrack = currentState?.activeTrack ?: defaultTrack
+        if (activeTrack.isFixedSurahWerd) return
+        val clampedPage = page.coerceIn(1, 604)
+        val safeAyah = ayah.coerceAtLeast(1)
+        val wasCompleted = activeTrack.isCompleted
+
+        val updatedTrack = LocalKhatmaStorage.applyManualKhatmahMarker(activeTrack, surah, safeAyah, clampedPage)
+        val effectiveKhatmahPage = if (updatedTrack.isCompleted) 604 else updatedTrack.khatmahProgressPage.coerceIn(1, 604)
+        val updatedMetrics = QuranDataHelper.calculateMetrics(effectiveKhatmahPage)
+        if (currentState != null) {
+            val updatedTracksList = currentState.tracks.map {
+                if (it.trackId == activeTrack.trackId) updatedTrack else it
+            }
+            _khatmaTracks.value = updatedTracksList
+            _uiState.value = currentState.copy(
+                activeTrack = updatedTrack,
+                tracks = updatedTracksList,
+                metrics = updatedMetrics
+            )
+        }
+
+        if (!wasCompleted && updatedTrack.isCompleted) {
+            _showCompletionDialog.value = true
+        } else if (!updatedTrack.isCompleted) {
+            _showCompletionDialog.value = false
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.setKhatmahMarkerManually(
+                trackId = activeTrack.trackId,
+                surah = surah,
+                ayah = safeAyah,
                 page = clampedPage
             )
         }

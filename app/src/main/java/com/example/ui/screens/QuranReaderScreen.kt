@@ -114,6 +114,7 @@ import com.example.data.OfflineVerse
 import com.example.data.QuranDataHelper
 import com.example.data.QuranSearchResult
 import com.example.data.local.AppDiagnosticLogger
+import com.example.ui.components.MushafIndexDialog
 import com.example.ui.theme.AmiriFontFamily
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.GoldAccent
@@ -174,9 +175,12 @@ fun QuranReaderScreen(
     externalJumpNonce: Int = 0,
     externalFocusVerseKey: String? = null,
     isFixedSurahWerd: Boolean = false,
+    khatmahProgressPage: Int = initialPage,
+    isKhatmahCompleted: Boolean = false,
     isFullScreen: Boolean = false,
     onToggleFullScreen: (Boolean) -> Unit = {},
     onAutoSaveStopBookmark: (surahName: String, ayahNumber: Int, pageNumber: Int) -> Unit = { _, _, _ -> },
+    onSetKhatmahMarker: (surahName: String, ayahNumber: Int, pageNumber: Int) -> Unit = { _, _, _ -> },
     onSaveStopBookmark: (surahName: String, ayahNumber: Int, pageNumber: Int) -> Unit
 ) {
     val context = LocalContext.current
@@ -314,6 +318,7 @@ fun QuranReaderScreen(
     var showAudioSettingsDialog by remember { mutableStateOf(false) }
     var showSearchDialog by remember { mutableStateOf(false) }
     var showSurahIndexDialog by remember { mutableStateOf(false) }
+    var pendingManualKhatmahTarget by remember { mutableStateOf<Triple<String, Int, Int>?>(null) }
 
     // Synchronize only on track change or explicit external jump (avoids snapping back during rapid swipes)
     LaunchedEffect(activeTrackId, externalJumpNonce) {
@@ -1448,7 +1453,7 @@ fun QuranReaderScreen(
                         }
 
                         Text(
-                            text = "توقف الختمة: موضع استكمال القراءة • حفظ للمراجعة: تتبع الآيات المحفوظة",
+                            text = "التصفح للخلف لا ينقص تقدم الختمة • حفظ للمراجعة: تتبع الآيات المحفوظة",
                             fontSize = 10.sp,
                             color = Color(0xFF5F4B32),
                             textAlign = TextAlign.Center,
@@ -1456,6 +1461,50 @@ fun QuranReaderScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.fillMaxWidth()
                         )
+
+                        if (!isFixedSurahWerd) {
+                            OutlinedButton(
+                                onClick = {
+                                    val s = tappedVerse.surahNameAr
+                                    val a = tappedVerse.ayahNumber
+                                    val p = tappedVerse.page
+                                    floatingPopoverVerse = null
+                                    if (isKhatmahCompleted || p < khatmahProgressPage) {
+                                        pendingManualKhatmahTarget = Triple(s, a, p)
+                                    } else {
+                                        persistAutoStopPoint(s, a, p)
+                                        onSetKhatmahMarker(s, a, p)
+                                        Toast.makeText(
+                                            context,
+                                            "تم تعيين موضع الختمة عند سورة $s آية $a (ص $p)",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, GoldAccent),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Bookmark,
+                                    contentDescription = null,
+                                    tint = GoldAccent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "تعيين موضع الختمة هنا",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF7A5900),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
                     }
 
                     // 5. Row 3: Copy Ayah & Share Ayah as Full Text (نسخ الآية + مشاركة الآية مع اسم السورة ورقم الآية)
@@ -1939,139 +1988,79 @@ fun QuranReaderScreen(
         }
     }
 
-    // Surah Index & Direct Page Jump Dialog
+    // Surah & 30-Juz Index + Direct Page Jump Dialog
     if (showSurahIndexDialog) {
-        var pageJumpInput by remember { mutableStateOf(currentPage.toString()) }
-        var surahFilter by remember { mutableStateOf("") }
+        MushafIndexDialog(
+            currentPage = currentPage,
+            currentSurahName = currentSurahInfo.nameArabic,
+            isFixedSurahWerd = isFixedSurahWerd,
+            khatmahProgressPage = khatmahProgressPage,
+            isKhatmahCompleted = isKhatmahCompleted,
+            onJumpToPage = { targetPage ->
+                val clamped = targetPage.coerceIn(1, 604)
+                coroutineScope.launch {
+                    pagerState.scrollToPage(clamped - 1)
+                }
+            },
+            onSetKhatmahMarkerHere = {
+                val targetVerse = currentPageVerses.firstOrNull()
+                val s = targetVerse?.surahNameAr ?: currentSurahInfo.nameArabic
+                val a = targetVerse?.ayahNumber ?: 1
+                if (isKhatmahCompleted || currentPage < khatmahProgressPage) {
+                    pendingManualKhatmahTarget = Triple(s, a, currentPage)
+                } else {
+                    persistAutoStopPoint(s, a, currentPage)
+                    onSetKhatmahMarker(s, a, currentPage)
+                    Toast.makeText(
+                        context,
+                        "تم تعيين موضع الختمة عند سورة $s (صفحة $currentPage)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
+            onDismiss = { showSurahIndexDialog = false }
+        )
+    }
 
-        val filteredSurahs = remember(surahFilter) {
-            if (surahFilter.isBlank()) QuranDataHelper.surahs
-            else QuranDataHelper.surahs.filter {
-                it.nameArabic.contains(surahFilter.trim()) || it.number.toString() == surahFilter.trim()
-            }
-        }
-
+    pendingManualKhatmahTarget?.let { (targetSurah, targetAyah, targetPage) ->
         AlertDialog(
-            onDismissRequest = { showSurahIndexDialog = false },
+            onDismissRequest = { pendingManualKhatmahTarget = null },
             title = {
                 Text(
-                    text = "فهرس السور والانتقال المباشر",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = GoldAccent,
-                    fontWeight = FontWeight.Bold
+                    text = "تعيين موضع الختمة يدوياً",
+                    fontWeight = FontWeight.Bold,
+                    color = GoldAccent
                 )
             },
             text = {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    // Quick Page Jump Row
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = pageJumpInput,
-                            onValueChange = { pageJumpInput = it.filter { ch -> ch.isDigit() } },
-                            label = { Text("رقم الصفحة (1-604)") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            onClick = {
-                                val target = pageJumpInput.toIntOrNull()?.coerceIn(1, 604) ?: currentPage
-                                coroutineScope.launch {
-                                    pagerState.scrollToPage(target - 1)
-                                }
-                                showSurahIndexDialog = false
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen)
-                        ) {
-                            Text("انتقال", fontWeight = FontWeight.Bold)
-                        }
+                Text(
+                    text = if (isKhatmahCompleted) {
+                        "ختمتك الحالية مكتملة 100%. هل تريد نقل موضع الختمة يدوياً إلى سورة $targetSurah (آية $targetAyah • صفحة $targetPage)؟"
+                    } else {
+                        "موضع الختمة الحالي هو صفحة $khatmahProgressPage. هل تريد نقله يدوياً إلى سورة $targetSurah (آية $targetAyah • صفحة $targetPage)؟"
                     }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    OutlinedTextField(
-                        value = surahFilter,
-                        onValueChange = { surahFilter = it },
-                        label = { Text("ابحث باسم السورة أو رقمها...") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(320.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items(filteredSurahs) { surah ->
-                            Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        coroutineScope.launch {
-                                            pagerState.scrollToPage((surah.startPage - 1).coerceIn(0, 603))
-                                        }
-                                        showSurahIndexDialog = false
-                                    }
-                                    .border(0.5.dp, GoldBorder, RoundedCornerShape(10.dp)),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = RoyalNavyDark,
-                                            border = BorderStroke(0.5.dp, GoldAccent)
-                                        ) {
-                                            Text(
-                                                text = "${surah.number}",
-                                                color = GoldAccent,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 12.sp,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.width(10.dp))
-                                        Column {
-                                            Text(
-                                                text = "سورة ${surah.nameArabic}",
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                            Text(
-                                                text = "عدد آياتها: ${surah.totalAyahs}",
-                                                fontSize = 11.sp,
-                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
-                                            )
-                                        }
-                                    }
-                                    Text(
-                                        text = "صفحة ${surah.startPage}",
-                                        color = EmeraldGreen,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                )
             },
             confirmButton = {
-                TextButton(onClick = { showSurahIndexDialog = false }) {
-                    Text("إغلاق", color = GoldAccent)
+                Button(
+                    onClick = {
+                        pendingManualKhatmahTarget = null
+                        persistAutoStopPoint(targetSurah, targetAyah, targetPage)
+                        onSetKhatmahMarker(targetSurah, targetAyah, targetPage)
+                        Toast.makeText(
+                            context,
+                            "تم تعيين موضع الختمة عند سورة $targetSurah آية $targetAyah (ص $targetPage)",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen)
+                ) {
+                    Text("نعم، تعيين هنا", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingManualKhatmahTarget = null }) {
+                    Text("إلغاء", color = GoldAccent)
                 }
             }
         )
@@ -4191,7 +4180,8 @@ private fun createBoldMushafWordPaint(context: Context, fontSizePx: Float): Text
         textAlign = Paint.Align.RIGHT
         isFakeBoldText = true
         style = Paint.Style.FILL_AND_STROKE
-        strokeWidth = (fontSizePx * 0.014f).coerceIn(0.28f, 0.58f)
+        // Crisp micro-stroke so stacked diacritics and Teh Marbuta dots never smear or collide
+        strokeWidth = (fontSizePx * 0.009f).coerceIn(0.18f, 0.40f)
         strokeJoin = Paint.Join.ROUND
         strokeCap = Paint.Cap.ROUND
     }
@@ -4451,10 +4441,10 @@ private fun measureGroupClusters(
             if (i > 0) {
                 val prevKind = rawCluster[i - 1].kind
                 val gap = when {
-                    prevKind == MushafAtomKind.RUB_STAR -> baseSpacePx * 0.78f
-                    raw.kind == MushafAtomKind.ROSETTE -> baseSpacePx * 0.36f
-                    raw.kind == MushafAtomKind.SAJDA -> baseSpacePx * 0.42f
-                    else -> baseSpacePx * 0.50f
+                    prevKind == MushafAtomKind.RUB_STAR -> baseSpacePx * 0.82f
+                    raw.kind == MushafAtomKind.ROSETTE -> baseSpacePx * 0.48f
+                    raw.kind == MushafAtomKind.SAJDA -> baseSpacePx * 0.48f
+                    else -> baseSpacePx * 0.54f
                 }
                 intraGaps[i - 1] = gap
                 totalW += gap
@@ -4592,18 +4582,24 @@ private fun allocateTargetLinesForGroups(
         remaining -= alloc[i]
     }
     if (remaining > 0) {
-        // Distribute any extra line slots to groups with the most remaining room so exact 15 lines fill cleanly
+        // Distribute any extra line slots to groups with the most remaining room so exact 15 lines fill cleanly,
+        // while avoiding splitting tiny 1-line surah-ending blocks (e.g. 100:10-11 on Page 600) into sparse lines.
         while (remaining > 0) {
             var bestIdx = -1
             var bestScore = -1f
-            for (i in 0 until m) {
-                if (alloc[i] < clusterCounts[i]) {
-                    val score = clusterCounts[i].toFloat() / alloc[i].coerceAtLeast(1).toFloat()
-                    if (score > bestScore) {
-                        bestScore = score
-                        bestIdx = i
+            for (pass in 0..1) {
+                for (i in 0 until m) {
+                    if (alloc[i] < clusterCounts[i]) {
+                        val isTinySingleLineBlock = naturalCounts[i] <= 1 && clusterCounts[i] <= 11
+                        if (pass == 0 && isTinySingleLineBlock) continue
+                        val score = clusterCounts[i].toFloat() / alloc[i].coerceAtLeast(1).toFloat()
+                        if (score > bestScore) {
+                            bestScore = score
+                            bestIdx = i
+                        }
                     }
                 }
+                if (bestIdx >= 0) break
             }
             if (bestIdx < 0) break
             alloc[bestIdx]++
@@ -4635,7 +4631,8 @@ private fun buildPositionedLineAtoms(
     rowTopY: Float,
     rowBottomY: Float,
     isCenteredShortPage: Boolean,
-    isShortSurahEndLine: Boolean
+    isShortSurahEndLine: Boolean,
+    isShortCenteredBlock: Boolean = false
 ): Pair<List<MushafPositionedAtom>, Float> {
     if (lineClusters.isEmpty()) return emptyList<MushafPositionedAtom>() to 1f
 
@@ -4646,7 +4643,8 @@ private fun buildPositionedLineAtoms(
     }
     val naturalLineWidth = totalClustersWidth + clusterGapCount * baseSpacePx
 
-    val shouldJustify = !isCenteredShortPage &&
+    val shouldCenter = isCenteredShortPage || isShortCenteredBlock
+    val shouldJustify = !shouldCenter &&
         clusterGapCount > 0 &&
         !isShortSurahEndLine
 
@@ -4665,19 +4663,19 @@ private fun buildPositionedLineAtoms(
             scaleX = (lineWidthPx / minTotalWithTightGap).coerceIn(0.84f, 1f)
         }
         val renderedWidth = (totalClustersWidth + clusterGapCount * interClusterGapPx) * scaleX
-        cursorX = if (isCenteredShortPage) (lineWidthPx + renderedWidth) * 0.5f else lineWidthPx
+        cursorX = if (shouldCenter) (lineWidthPx + renderedWidth) * 0.5f else lineWidthPx
     } else if (shouldJustify) {
         val rawGap = (lineWidthPx - totalClustersWidth) / clusterGapCount
-        // Guard against extreme stretching on sparse 2-word lines
-        val maxReasonableGap = baseSpacePx * 6.5f
-        if (rawGap <= maxReasonableGap || naturalLineWidth >= lineWidthPx * 0.45f) {
+        // Strict guard against extreme justification gaps on sparse 4-5 word lines
+        val maxReasonableGap = baseSpacePx * 2.6f
+        if (rawGap <= maxReasonableGap && naturalLineWidth >= lineWidthPx * 0.68f) {
             interClusterGapPx = rawGap
             cursorX = lineWidthPx
         } else {
             interClusterGapPx = baseSpacePx
             cursorX = lineWidthPx
         }
-    } else if (isCenteredShortPage) {
+    } else if (shouldCenter) {
         interClusterGapPx = baseSpacePx
         cursorX = (lineWidthPx + naturalLineWidth) * 0.5f
     } else {
@@ -4780,7 +4778,7 @@ private fun computeAndCacheMushafCanvasLayout(
         val wordPaint = createBoldMushafWordPaint(context, fontPx)
         val rosettePaint = createMushafRosettePaint(context, fontPx)
         val rubStarW = fontPx * 1.36f
-        val baseSpace = (wordPaint.measureText(" ") * 0.90f).coerceAtLeast(fontPx * 0.16f)
+        val baseSpace = (wordPaint.measureText(" ") * 0.95f).coerceAtLeast(fontPx * 0.20f)
         val measured = rawGroups.map { g ->
             measureGroupClusters(g, wordPaint, rosettePaint, rubStarW, baseSpace)
         }
@@ -4932,9 +4930,14 @@ private fun computeAndCacheMushafCanvasLayout(
             val isLastLineOfGroup = (lIdx == groupLines.lastIndex)
             val naturalLineWidth = lineClusters.sumOf { it.totalWidthPx.toDouble() }.toFloat() +
                 (lineClusters.size - 1).coerceAtLeast(0) * baseSpacePx
-            val isShortSurahEnd = isLastLineOfGroup &&
-                rawGroup.endsSurahOnPage &&
-                naturalLineWidth < safeW * 0.45f
+            val isShortSurahEndBlock = rawGroup.endsSurahOnPage &&
+                groupLines.size <= 2 &&
+                naturalLineWidth < safeW * 0.84f
+            val isShortSurahEnd = isShortSurahEndBlock || (
+                isLastLineOfGroup &&
+                    rawGroup.endsSurahOnPage &&
+                    naturalLineWidth < safeW * 0.70f
+                )
 
             val (positionedAtoms, scaleX) = buildPositionedLineAtoms(
                 lineClusters = lineClusters,
@@ -4943,7 +4946,8 @@ private fun computeAndCacheMushafCanvasLayout(
                 rowTopY = topY,
                 rowBottomY = botY,
                 isCenteredShortPage = isCenteredShortPage,
-                isShortSurahEndLine = isShortSurahEnd
+                isShortSurahEndLine = isShortSurahEnd,
+                isShortCenteredBlock = isShortSurahEndBlock
             )
             slots.add(
                 MushafGridSlot.TextLineSlot(
@@ -6191,7 +6195,7 @@ internal fun MushafPageContent(
                                             alignment = LineHeightStyle.Alignment.Center,
                                             trim = LineHeightStyle.Trim.None
                                         ),
-                                        textAlign = TextAlign.Justify,
+                                        textAlign = if (getOrCreateParsedMushafVerse(v.textAr).totalWordsInAyah <= 7) TextAlign.Right else TextAlign.Justify,
                                         textDirection = TextDirection.Rtl
                                     ),
                                     modifier = Modifier

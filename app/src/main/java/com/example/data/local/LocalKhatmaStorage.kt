@@ -92,6 +92,112 @@ class LocalKhatmaStorage private constructor(context: Context) {
                 instance ?: LocalKhatmaStorage(context).also { instance = it }
             }
         }
+
+        /**
+         * Splits browsing position (`currentPage`/`currentSurah`/`currentAyah` = lastReadPage)
+         * from actual Khatmah progress (`khatmahProgressPage`, `isCompleted`, `completedKhatmahsCount`).
+         * - Always updates browsing position so reopening returns where the user was browsing.
+         * - NEVER regresses Khatmah progress backward.
+         * - Locks at 100% (page 604) upon completion and increments completedKhatmahsCount once.
+         */
+        fun applyForwardOnlyProgress(
+            existing: KhatmaTrack,
+            surah: String,
+            ayah: Int,
+            page: Int
+        ): KhatmaTrack {
+            val clampedPage = page.coerceIn(1, QuranDataHelper.TOTAL_PAGES)
+            val safeAyah = ayah.coerceAtLeast(1)
+            val safeSurah = surah.ifBlank { existing.currentSurah }
+            if (existing.isFixedSurahWerd) return existing
+
+            val prevKhatmahPage = if (existing.isCompleted) {
+                QuranDataHelper.TOTAL_PAGES
+            } else {
+                existing.khatmahProgressPage.coerceIn(1, QuranDataHelper.TOTAL_PAGES)
+            }
+
+            return if (existing.isCompleted) {
+                // Already completed: keep locked at 100% regardless of browsing page
+                existing.copy(
+                    currentSurah = safeSurah,
+                    currentAyah = safeAyah,
+                    currentPage = clampedPage,
+                    khatmahProgressPage = QuranDataHelper.TOTAL_PAGES,
+                    completedRubCount = QuranDataHelper.TOTAL_RUBS,
+                    progressPercentage = 100.0,
+                    isCompleted = true
+                )
+            } else if (clampedPage > prevKhatmahPage || (clampedPage >= QuranDataHelper.TOTAL_PAGES && !existing.isCompleted)) {
+                val newlyCompleted = clampedPage >= QuranDataHelper.TOTAL_PAGES
+                val nextProgressPage = if (newlyCompleted) QuranDataHelper.TOTAL_PAGES else clampedPage
+                val nextRub = if (newlyCompleted) QuranDataHelper.TOTAL_RUBS else QuranDataHelper.pageToRub(nextProgressPage)
+                val nextPct = if (newlyCompleted) 100.0 else (nextProgressPage.toDouble() / QuranDataHelper.TOTAL_PAGES.toDouble()) * 100.0
+                val nextCompletedCount = if (newlyCompleted) existing.completedKhatmahsCount + 1 else existing.completedKhatmahsCount
+                existing.copy(
+                    currentSurah = safeSurah,
+                    currentAyah = safeAyah,
+                    currentPage = clampedPage,
+                    khatmahProgressPage = nextProgressPage,
+                    khatmahProgressSurah = safeSurah,
+                    khatmahProgressAyah = safeAyah,
+                    completedRubCount = nextRub,
+                    progressPercentage = nextPct,
+                    isCompleted = newlyCompleted,
+                    completedKhatmahsCount = nextCompletedCount
+                )
+            } else {
+                // Browsing backward or same page: auto-save lastReadPage only, NEVER regress Khatmah progress
+                val keptRub = QuranDataHelper.pageToRub(prevKhatmahPage)
+                val keptPct = (prevKhatmahPage.toDouble() / QuranDataHelper.TOTAL_PAGES.toDouble()) * 100.0
+                existing.copy(
+                    currentSurah = safeSurah,
+                    currentAyah = safeAyah,
+                    currentPage = clampedPage,
+                    khatmahProgressPage = prevKhatmahPage,
+                    completedRubCount = keptRub,
+                    progressPercentage = keptPct,
+                    isCompleted = false
+                )
+            }
+        }
+
+        /**
+         * Explicit manual override ("تعيين موضع الختمة هنا"):
+         * intentionally moves the Khatmah marker to the specified page (forward or backward).
+         */
+        fun applyManualKhatmahMarker(
+            existing: KhatmaTrack,
+            surah: String,
+            ayah: Int,
+            page: Int
+        ): KhatmaTrack {
+            val clampedPage = page.coerceIn(1, QuranDataHelper.TOTAL_PAGES)
+            val safeAyah = ayah.coerceAtLeast(1)
+            val safeSurah = surah.ifBlank { existing.currentSurah }
+            if (existing.isFixedSurahWerd) return existing
+
+            val isNowCompleted = clampedPage >= QuranDataHelper.TOTAL_PAGES
+            val nextCompletedCount = if (isNowCompleted && !existing.isCompleted) {
+                existing.completedKhatmahsCount + 1
+            } else {
+                existing.completedKhatmahsCount
+            }
+            val nextRub = if (isNowCompleted) QuranDataHelper.TOTAL_RUBS else QuranDataHelper.pageToRub(clampedPage)
+            val nextPct = if (isNowCompleted) 100.0 else (clampedPage.toDouble() / QuranDataHelper.TOTAL_PAGES.toDouble()) * 100.0
+            return existing.copy(
+                currentSurah = safeSurah,
+                currentAyah = safeAyah,
+                currentPage = clampedPage,
+                khatmahProgressPage = clampedPage,
+                khatmahProgressSurah = safeSurah,
+                khatmahProgressAyah = safeAyah,
+                completedRubCount = nextRub,
+                progressPercentage = nextPct,
+                isCompleted = isNowCompleted,
+                completedKhatmahsCount = nextCompletedCount
+            )
+        }
     }
 
     private fun loadInitialCumulativeAdhkarTasbeeh(appContext: Context): Long {
@@ -313,24 +419,73 @@ class LocalKhatmaStorage private constructor(context: Context) {
                     val effectivePage = if (isFixedSurah && fixedSurahStartPage in 1..604) {
                         fixedSurahStartPage
                     } else {
-                        obj.optInt("currentPage", 1)
+                        obj.optInt("lastReadPage", obj.optInt("currentPage", 1)).coerceIn(1, QuranDataHelper.TOTAL_PAGES)
                     }
-                    val effectiveAyah = if (isFixedSurah) 1 else obj.optInt("currentAyah", 1)
+                    val effectiveAyah = if (isFixedSurah) 1 else obj.optInt("currentAyah", 1).coerceAtLeast(1)
+                    val khatmaNum = obj.optInt("khatmaNumber", 1).coerceAtLeast(1)
+                    val storedCompleted = if (isFixedSurah) {
+                        false
+                    } else {
+                        obj.optBoolean("isKhatmahCompleted", obj.optBoolean("isCompleted", false))
+                    }
+                    val rawKhatmahPage = when {
+                        isFixedSurah -> effectivePage
+                        storedCompleted -> QuranDataHelper.TOTAL_PAGES
+                        obj.has("khatmahProgressPage") -> obj.optInt("khatmahProgressPage", effectivePage).coerceIn(1, QuranDataHelper.TOTAL_PAGES)
+                        else -> effectivePage
+                    }
+                    val effectiveCompleted = if (isFixedSurah) {
+                        false
+                    } else {
+                        storedCompleted || rawKhatmahPage >= QuranDataHelper.TOTAL_PAGES
+                    }
+                    val effectiveKhatmahPage = if (effectiveCompleted) QuranDataHelper.TOTAL_PAGES else rawKhatmahPage
+                    val effectiveKhatmahSurah = if (isFixedSurah) {
+                        effectiveSurah
+                    } else {
+                        obj.optString("khatmahProgressSurah", effectiveSurah)
+                    }
+                    val effectiveKhatmahAyah = if (isFixedSurah) {
+                        1
+                    } else {
+                        obj.optInt("khatmahProgressAyah", effectiveAyah).coerceAtLeast(1)
+                    }
+                    val defaultCompletedCount = if (effectiveCompleted) khatmaNum else (khatmaNum - 1).coerceAtLeast(0)
+                    val effectiveCompletedCount = if (isFixedSurah) {
+                        0
+                    } else {
+                        obj.optInt("completedKhatmahsCount", defaultCompletedCount)
+                            .coerceAtLeast(if (effectiveCompleted) 1 else 0)
+                    }
+                    val effectiveRub = when {
+                        isFixedSurah -> 0
+                        effectiveCompleted -> QuranDataHelper.TOTAL_RUBS
+                        else -> QuranDataHelper.pageToRub(effectiveKhatmahPage)
+                    }
+                    val effectivePct = when {
+                        isFixedSurah -> 0.0
+                        effectiveCompleted -> 100.0
+                        else -> (effectiveKhatmahPage.toDouble() / QuranDataHelper.TOTAL_PAGES.toDouble()) * 100.0
+                    }
 
                     list.add(
                         KhatmaTrack(
                             trackId = trackId,
                             trackName = trackName,
-                            khatmaNumber = obj.optInt("khatmaNumber", 1),
+                            khatmaNumber = khatmaNum,
                             currentSurah = effectiveSurah,
                             currentAyah = effectiveAyah,
                             currentPage = effectivePage,
-                            completedRubCount = if (isFixedSurah) 0 else obj.optInt("completedRubCount", 0),
-                            progressPercentage = if (isFixedSurah) 0.0 else obj.optDouble("progressPercentage", 0.0),
-                            isCompleted = if (isFixedSurah) false else obj.optBoolean("isCompleted", false),
+                            completedRubCount = effectiveRub,
+                            progressPercentage = effectivePct,
+                            isCompleted = effectiveCompleted,
                             isFixedSurahWerd = isFixedSurah,
                             fixedSurahName = fixedSurahName,
-                            fixedSurahStartPage = fixedSurahStartPage
+                            fixedSurahStartPage = fixedSurahStartPage,
+                            khatmahProgressPage = effectiveKhatmahPage,
+                            khatmahProgressSurah = effectiveKhatmahSurah,
+                            khatmahProgressAyah = effectiveKhatmahAyah,
+                            completedKhatmahsCount = effectiveCompletedCount
                         )
                     )
                 }
@@ -364,12 +519,18 @@ class LocalKhatmaStorage private constructor(context: Context) {
                     put("currentSurah", track.currentSurah)
                     put("currentAyah", track.currentAyah)
                     put("currentPage", track.currentPage)
+                    put("lastReadPage", track.currentPage)
                     put("completedRubCount", track.completedRubCount)
                     put("progressPercentage", track.progressPercentage)
                     put("isCompleted", track.isCompleted)
+                    put("isKhatmahCompleted", track.isCompleted)
                     put("isFixedSurahWerd", track.isFixedSurahWerd)
                     put("fixedSurahName", track.fixedSurahName)
                     put("fixedSurahStartPage", track.fixedSurahStartPage)
+                    put("khatmahProgressPage", track.khatmahProgressPage)
+                    put("khatmahProgressSurah", track.khatmahProgressSurah)
+                    put("khatmahProgressAyah", track.khatmahProgressAyah)
+                    put("completedKhatmahsCount", track.completedKhatmahsCount)
                 }
                 arr.put(obj)
             }
@@ -473,19 +634,24 @@ class LocalKhatmaStorage private constructor(context: Context) {
         if (activeIndex >= 0) {
             val existing = currentTracks[activeIndex]
             if (!existing.isFixedSurahWerd) {
-                val updated = existing.copy(
-                    currentSurah = surah,
-                    currentAyah = safeAyah,
-                    currentPage = clampedPage,
-                    completedRubCount = rubCount,
-                    progressPercentage = progressPercentage,
-                    isCompleted = clampedPage >= QuranDataHelper.TOTAL_PAGES
-                )
+                val updated = applyForwardOnlyProgress(existing, surah, safeAyah, clampedPage)
                 currentTracks[activeIndex] = updated
                 saveTracks(currentTracks)
                 syncTrackToQuranReaderPrefs(trackId, surah, safeAyah, clampedPage)
+
+                val currentUser = _guestUserFlow.value
+                saveGuestUser(
+                    currentUser.copy(
+                        currentSurah = surah,
+                        currentAyah = safeAyah,
+                        currentPage = clampedPage,
+                        completedRubCount = updated.completedRubCount,
+                        progressPercentage = updated.progressPercentage
+                    )
+                )
             }
         } else {
+            val isDone = clampedPage >= QuranDataHelper.TOTAL_PAGES
             currentTracks.add(
                 KhatmaTrack(
                     trackId = trackId,
@@ -493,33 +659,36 @@ class LocalKhatmaStorage private constructor(context: Context) {
                     currentSurah = surah,
                     currentAyah = safeAyah,
                     currentPage = clampedPage,
-                    completedRubCount = rubCount,
-                    progressPercentage = progressPercentage
+                    completedRubCount = if (isDone) QuranDataHelper.TOTAL_RUBS else rubCount,
+                    progressPercentage = if (isDone) 100.0 else progressPercentage,
+                    isCompleted = isDone,
+                    khatmahProgressPage = clampedPage,
+                    khatmahProgressSurah = surah,
+                    khatmahProgressAyah = safeAyah,
+                    completedKhatmahsCount = if (isDone) 1 else 0
                 )
             )
             saveTracks(currentTracks)
             syncTrackToQuranReaderPrefs(trackId, surah, safeAyah, clampedPage)
-        }
 
-        // Update user profile as well if not a fixed surah werd
-        val isFixed = activeIndex >= 0 && currentTracks[activeIndex].isFixedSurahWerd
-        if (!isFixed) {
             val currentUser = _guestUserFlow.value
             saveGuestUser(
                 currentUser.copy(
                     currentSurah = surah,
                     currentAyah = safeAyah,
                     currentPage = clampedPage,
-                    completedRubCount = rubCount,
-                    progressPercentage = progressPercentage
+                    completedRubCount = if (isDone) QuranDataHelper.TOTAL_RUBS else rubCount,
+                    progressPercentage = if (isDone) 100.0 else progressPercentage
                 )
             )
         }
     }
 
     /**
-     * Silently updates the stop-point (Surah, Ayah, Page) of a track when the user flips pages
+     * Silently updates the browsing position (lastReadPage) of a track when the user flips pages
      * or exits the Mushaf without pressing the manual Save button.
+     * Khatmah progress (`khatmahProgressPage`, `isCompleted`, `completedKhatmahsCount`) ONLY advances
+     * forward and NEVER regresses backward.
      * Note: Fixed Surah Werds (e.g., سورة الكهف) keep their starting page fixed.
      */
     fun updateTrackCheckpointSilently(
@@ -530,28 +699,59 @@ class LocalKhatmaStorage private constructor(context: Context) {
     ) {
         val clampedPage = page.coerceIn(1, QuranDataHelper.TOTAL_PAGES)
         val safeAyah = ayah.coerceAtLeast(1)
-        val rubCount = QuranDataHelper.pageToRub(clampedPage)
-        val progressPercentage = (clampedPage.toDouble() / QuranDataHelper.TOTAL_PAGES.toDouble()) * 100.0
 
         val currentTracks = _tracksFlow.value.toMutableList()
         val activeIndex = currentTracks.indexOfFirst { it.trackId == trackId }
+        var updatedTrack: KhatmaTrack? = null
         if (activeIndex >= 0) {
             val existing = currentTracks[activeIndex]
             if (existing.isFixedSurahWerd) {
                 // Keep Fixed Surah Werd anchored to its starting Surah & Page
                 return
             }
-            currentTracks[activeIndex] = existing.copy(
-                currentSurah = surah,
-                currentAyah = safeAyah,
-                currentPage = clampedPage,
-                completedRubCount = rubCount,
-                progressPercentage = progressPercentage,
-                isCompleted = clampedPage >= QuranDataHelper.TOTAL_PAGES
-            )
+            val updated = applyForwardOnlyProgress(existing, surah, safeAyah, clampedPage)
+            updatedTrack = updated
+            currentTracks[activeIndex] = updated
             saveTracks(currentTracks)
         }
 
+        syncTrackToQuranReaderPrefs(trackId, surah, safeAyah, clampedPage)
+
+        val currentUser = _guestUserFlow.value
+        val effectiveRub = updatedTrack?.completedRubCount ?: currentUser.completedRubCount
+        val effectivePct = updatedTrack?.progressPercentage ?: currentUser.progressPercentage
+        saveGuestUser(
+            currentUser.copy(
+                currentSurah = surah,
+                currentAyah = safeAyah,
+                currentPage = clampedPage,
+                completedRubCount = effectiveRub,
+                progressPercentage = effectivePct
+            )
+        )
+    }
+
+    /**
+     * Explicitly moves the Khatmah progress marker to the specified page/ayah
+     * (used ONLY when the user intentionally taps "تعيين موضع الختمة هنا").
+     */
+    fun setKhatmahMarkerManually(
+        trackId: String,
+        surah: String,
+        ayah: Int,
+        page: Int
+    ) {
+        val clampedPage = page.coerceIn(1, QuranDataHelper.TOTAL_PAGES)
+        val safeAyah = ayah.coerceAtLeast(1)
+        val currentTracks = _tracksFlow.value.toMutableList()
+        val activeIndex = currentTracks.indexOfFirst { it.trackId == trackId }
+        if (activeIndex < 0) return
+        val existing = currentTracks[activeIndex]
+        if (existing.isFixedSurahWerd) return
+
+        val updated = applyManualKhatmahMarker(existing, surah, safeAyah, clampedPage)
+        currentTracks[activeIndex] = updated
+        saveTracks(currentTracks)
         syncTrackToQuranReaderPrefs(trackId, surah, safeAyah, clampedPage)
 
         val currentUser = _guestUserFlow.value
@@ -560,8 +760,8 @@ class LocalKhatmaStorage private constructor(context: Context) {
                 currentSurah = surah,
                 currentAyah = safeAyah,
                 currentPage = clampedPage,
-                completedRubCount = rubCount,
-                progressPercentage = progressPercentage
+                completedRubCount = updated.completedRubCount,
+                progressPercentage = updated.progressPercentage
             )
         )
     }

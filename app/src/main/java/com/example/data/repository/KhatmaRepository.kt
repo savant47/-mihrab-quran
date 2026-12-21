@@ -117,20 +117,44 @@ class KhatmaRepository(context: Context) {
         )
     }
 
+    fun setKhatmahMarkerManually(
+        trackId: String,
+        surah: String,
+        ayah: Int,
+        page: Int
+    ) {
+        localStorage.setKhatmahMarkerManually(
+            trackId = trackId,
+            surah = surah,
+            ayah = ayah,
+            page = page
+        )
+    }
+
     fun startNextKhatmaForTrack(trackId: String, currentKhatmaNum: Int) {
         val currentTracks = localStorage.tracksFlow.value.toMutableList()
         val index = currentTracks.indexOfFirst { it.trackId == trackId }
         if (index >= 0) {
-            currentTracks[index] = currentTracks[index].copy(
+            val existing = currentTracks[index]
+            val preservedCompletedCount = maxOf(
+                existing.completedKhatmahsCount,
+                if (existing.isCompleted) 1 else 0
+            )
+            currentTracks[index] = existing.copy(
                 khatmaNumber = currentKhatmaNum + 1,
                 currentSurah = "الفاتحة",
                 currentAyah = 1,
                 currentPage = 1,
+                khatmahProgressPage = 1,
+                khatmahProgressSurah = "الفاتحة",
+                khatmahProgressAyah = 1,
                 completedRubCount = 0,
                 progressPercentage = 0.0,
-                isCompleted = false
+                isCompleted = false,
+                completedKhatmahsCount = preservedCompletedCount
             )
             localStorage.saveTracks(currentTracks)
+            localStorage.syncTrackToQuranReaderPrefs(trackId, "الفاتحة", 1, 1)
         }
     }
 

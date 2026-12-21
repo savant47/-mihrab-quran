@@ -147,7 +147,13 @@ object OfflineQuranDatabase {
                 }
             }
         }
-        return sb.toString()
+        val normalized = sb.toString()
+        // Madani Uthmani Mushaf writes مَاهِيَهۡ (101:10) as one single word with zero space
+        return if (normalized.contains("\u0645\u064E\u0627 \u0647\u0650\u064A\u064E\u0647")) {
+            normalized.replace("\u0645\u064E\u0627 \u0647\u0650\u064A\u064E\u0647", "\u0645\u064E\u0627\u0647\u0650\u064A\u064E\u0647")
+        } else {
+            normalized
+        }
     }
 
     private fun toSearchSkeletonLine(canonicalText: String): String {

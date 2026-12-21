@@ -145,6 +145,9 @@ fun AppNavigation(
             onAutoSaveStopPoint = { surah, ayah, page ->
                 khatmaViewModel.autoSaveStopPointSilently(surah, ayah, page)
             },
+            onSetKhatmahMarker = { surah, ayah, page ->
+                khatmaViewModel.setKhatmahMarkerManually(surah, ayah, page)
+            },
             onLogProgress = { surah, ayah, page, pagesRead ->
                 khatmaViewModel.logReadingProgress(surah, ayah, page, pagesRead)
             },
