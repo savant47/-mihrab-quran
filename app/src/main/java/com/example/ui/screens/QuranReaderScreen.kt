@@ -4180,8 +4180,7 @@ private fun createBoldMushafWordPaint(context: Context, fontSizePx: Float): Text
         textAlign = Paint.Align.RIGHT
         isFakeBoldText = true
         style = Paint.Style.FILL_AND_STROKE
-        // Crisp micro-stroke so stacked diacritics and Teh Marbuta dots never smear or collide
-        strokeWidth = (fontSizePx * 0.009f).coerceIn(0.18f, 0.40f)
+        strokeWidth = (fontSizePx * 0.014f).coerceIn(0.28f, 0.58f)
         strokeJoin = Paint.Join.ROUND
         strokeCap = Paint.Cap.ROUND
     }
@@ -4441,10 +4440,10 @@ private fun measureGroupClusters(
             if (i > 0) {
                 val prevKind = rawCluster[i - 1].kind
                 val gap = when {
-                    prevKind == MushafAtomKind.RUB_STAR -> baseSpacePx * 0.82f
-                    raw.kind == MushafAtomKind.ROSETTE -> baseSpacePx * 0.48f
-                    raw.kind == MushafAtomKind.SAJDA -> baseSpacePx * 0.48f
-                    else -> baseSpacePx * 0.54f
+                    prevKind == MushafAtomKind.RUB_STAR -> baseSpacePx * 0.78f
+                    raw.kind == MushafAtomKind.ROSETTE -> baseSpacePx * 0.36f
+                    raw.kind == MushafAtomKind.SAJDA -> baseSpacePx * 0.42f
+                    else -> baseSpacePx * 0.50f
                 }
                 intraGaps[i - 1] = gap
                 totalW += gap
@@ -4582,24 +4581,18 @@ private fun allocateTargetLinesForGroups(
         remaining -= alloc[i]
     }
     if (remaining > 0) {
-        // Distribute any extra line slots to groups with the most remaining room so exact 15 lines fill cleanly,
-        // while avoiding splitting tiny 1-line surah-ending blocks (e.g. 100:10-11 on Page 600) into sparse lines.
+        // Distribute any extra line slots to groups with the most remaining room so exact 15 lines fill cleanly
         while (remaining > 0) {
             var bestIdx = -1
             var bestScore = -1f
-            for (pass in 0..1) {
-                for (i in 0 until m) {
-                    if (alloc[i] < clusterCounts[i]) {
-                        val isTinySingleLineBlock = naturalCounts[i] <= 1 && clusterCounts[i] <= 11
-                        if (pass == 0 && isTinySingleLineBlock) continue
-                        val score = clusterCounts[i].toFloat() / alloc[i].coerceAtLeast(1).toFloat()
-                        if (score > bestScore) {
-                            bestScore = score
-                            bestIdx = i
-                        }
+            for (i in 0 until m) {
+                if (alloc[i] < clusterCounts[i]) {
+                    val score = clusterCounts[i].toFloat() / alloc[i].coerceAtLeast(1).toFloat()
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestIdx = i
                     }
                 }
-                if (bestIdx >= 0) break
             }
             if (bestIdx < 0) break
             alloc[bestIdx]++
@@ -4631,8 +4624,7 @@ private fun buildPositionedLineAtoms(
     rowTopY: Float,
     rowBottomY: Float,
     isCenteredShortPage: Boolean,
-    isShortSurahEndLine: Boolean,
-    isShortCenteredBlock: Boolean = false
+    isShortSurahEndLine: Boolean
 ): Pair<List<MushafPositionedAtom>, Float> {
     if (lineClusters.isEmpty()) return emptyList<MushafPositionedAtom>() to 1f
 
@@ -4643,8 +4635,7 @@ private fun buildPositionedLineAtoms(
     }
     val naturalLineWidth = totalClustersWidth + clusterGapCount * baseSpacePx
 
-    val shouldCenter = isCenteredShortPage || isShortCenteredBlock
-    val shouldJustify = !shouldCenter &&
+    val shouldJustify = !isCenteredShortPage &&
         clusterGapCount > 0 &&
         !isShortSurahEndLine
 
@@ -4663,19 +4654,19 @@ private fun buildPositionedLineAtoms(
             scaleX = (lineWidthPx / minTotalWithTightGap).coerceIn(0.84f, 1f)
         }
         val renderedWidth = (totalClustersWidth + clusterGapCount * interClusterGapPx) * scaleX
-        cursorX = if (shouldCenter) (lineWidthPx + renderedWidth) * 0.5f else lineWidthPx
+        cursorX = if (isCenteredShortPage) (lineWidthPx + renderedWidth) * 0.5f else lineWidthPx
     } else if (shouldJustify) {
         val rawGap = (lineWidthPx - totalClustersWidth) / clusterGapCount
-        // Strict guard against extreme justification gaps on sparse 4-5 word lines
-        val maxReasonableGap = baseSpacePx * 2.6f
-        if (rawGap <= maxReasonableGap && naturalLineWidth >= lineWidthPx * 0.68f) {
+        // Guard against extreme stretching on sparse 2-word lines
+        val maxReasonableGap = baseSpacePx * 6.5f
+        if (rawGap <= maxReasonableGap || naturalLineWidth >= lineWidthPx * 0.45f) {
             interClusterGapPx = rawGap
             cursorX = lineWidthPx
         } else {
             interClusterGapPx = baseSpacePx
             cursorX = lineWidthPx
         }
-    } else if (shouldCenter) {
+    } else if (isCenteredShortPage) {
         interClusterGapPx = baseSpacePx
         cursorX = (lineWidthPx + naturalLineWidth) * 0.5f
     } else {
@@ -4778,7 +4769,7 @@ private fun computeAndCacheMushafCanvasLayout(
         val wordPaint = createBoldMushafWordPaint(context, fontPx)
         val rosettePaint = createMushafRosettePaint(context, fontPx)
         val rubStarW = fontPx * 1.36f
-        val baseSpace = (wordPaint.measureText(" ") * 0.95f).coerceAtLeast(fontPx * 0.20f)
+        val baseSpace = (wordPaint.measureText(" ") * 0.90f).coerceAtLeast(fontPx * 0.16f)
         val measured = rawGroups.map { g ->
             measureGroupClusters(g, wordPaint, rosettePaint, rubStarW, baseSpace)
         }
@@ -4930,14 +4921,9 @@ private fun computeAndCacheMushafCanvasLayout(
             val isLastLineOfGroup = (lIdx == groupLines.lastIndex)
             val naturalLineWidth = lineClusters.sumOf { it.totalWidthPx.toDouble() }.toFloat() +
                 (lineClusters.size - 1).coerceAtLeast(0) * baseSpacePx
-            val isShortSurahEndBlock = rawGroup.endsSurahOnPage &&
-                groupLines.size <= 2 &&
-                naturalLineWidth < safeW * 0.84f
-            val isShortSurahEnd = isShortSurahEndBlock || (
-                isLastLineOfGroup &&
-                    rawGroup.endsSurahOnPage &&
-                    naturalLineWidth < safeW * 0.70f
-                )
+            val isShortSurahEnd = isLastLineOfGroup &&
+                rawGroup.endsSurahOnPage &&
+                naturalLineWidth < safeW * 0.45f
 
             val (positionedAtoms, scaleX) = buildPositionedLineAtoms(
                 lineClusters = lineClusters,
@@ -4946,8 +4932,7 @@ private fun computeAndCacheMushafCanvasLayout(
                 rowTopY = topY,
                 rowBottomY = botY,
                 isCenteredShortPage = isCenteredShortPage,
-                isShortSurahEndLine = isShortSurahEnd,
-                isShortCenteredBlock = isShortSurahEndBlock
+                isShortSurahEndLine = isShortSurahEnd
             )
             slots.add(
                 MushafGridSlot.TextLineSlot(
@@ -6195,7 +6180,7 @@ internal fun MushafPageContent(
                                             alignment = LineHeightStyle.Alignment.Center,
                                             trim = LineHeightStyle.Trim.None
                                         ),
-                                        textAlign = if (getOrCreateParsedMushafVerse(v.textAr).totalWordsInAyah <= 7) TextAlign.Right else TextAlign.Justify,
+                                        textAlign = TextAlign.Justify,
                                         textDirection = TextDirection.Rtl
                                     ),
                                     modifier = Modifier
