@@ -114,6 +114,7 @@ import com.example.data.OfflineVerse
 import com.example.data.QuranDataHelper
 import com.example.data.QuranSearchResult
 import com.example.data.local.AppDiagnosticLogger
+import com.example.ui.components.FloatingAyahPopoverDialog
 import com.example.ui.components.MushafIndexDialog
 import com.example.ui.theme.AmiriFontFamily
 import com.example.ui.theme.EmeraldGreen
@@ -1172,481 +1173,110 @@ fun QuranReaderScreen(
         val isMemorized = memorizedAyahKeys.contains("${tappedVerse.surahNumber}:${tappedVerse.ayahNumber}")
         val isStopBookmark = (bookmarkedSurah == tappedVerse.surahNameAr && bookmarkedAyah == tappedVerse.ayahNumber)
 
-        Dialog(
-            onDismissRequest = { floatingPopoverVerse = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth(0.92f)
-                    .border(2.dp, GoldAccent, RoundedCornerShape(22.dp))
-                    .testTag("floating_ayah_popover_box"),
-                shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFDF8EC)),
-                elevation = CardDefaults.cardElevation(defaultElevation = 14.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    // 1. Header Row: Surah + Ayah Number + Page Number + Close Button
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = GoldAccent
-                            ) {
-                                Text(
-                                    text = "سورة ${tappedVerse.surahNameAr} • الآية ${toArabicIndicDigits(tappedVerse.ayahNumber)}",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 13.sp,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                )
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = EmeraldGreen.copy(alpha = 0.14f),
-                                border = BorderStroke(0.8.dp, EmeraldGreen)
-                            ) {
-                                Text(
-                                    text = "صفحة ${toArabicIndicDigits(tappedVerse.page)}",
-                                    color = EmeraldGreen,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.5.sp,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-
-                        IconButton(
-                            onClick = { floatingPopoverVerse = null },
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(RoyalNavyDark)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "إغلاق المربع العائم",
-                                tint = GoldAccent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-
-                    // 2. Vocalized Ayah Text Preview Box
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color(0xFFF3E9D2),
-                        border = BorderStroke(1.dp, GoldBorder),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = buildAnnotatedString {
-                                appendShamarlyColoredQuranText(
-                                    rawText = tappedVerse.textAr,
-                                    baseTextColor = Color(0xFF1A110B),
-                                    divineNameColor = Color(0xFFC41E3A),
-                                    waqfColor = Color(0xFF047857),
-                                    bgHighlight = Color.Transparent,
-                                    fontSizeSp = 21f,
-                                    rubInHizb = tappedVerse.rubInHizb,
-                                    endsJuz = false,
-                                    juzNumber = tappedVerse.juz
-                                )
-                            },
-                            inlineContent = mushafInlineContent(
-                                fontSizeSp = 21f,
-                                isNightMode = false,
-                                rubInHizb = tappedVerse.rubInHizb,
-                                juzNumber = tappedVerse.juz
-                            ),
-                            fontFamily = MushafQuranFontFamily,
-                            fontWeight = FontWeight.Normal,
-                            fontSize = 21.sp,
-                            lineHeight = 35.sp,
-                            color = Color(0xFF1A110B),
-                            textAlign = TextAlign.Center,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
-                        )
-                    }
-
-                    // 3. Row 1: Audio Playback (تشغيل صوتي) + Reciter/Repeat Settings
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Button(
-                            onClick = {
-                                if (isThisVersePlaying) {
-                                    QuranAudioPlayerManager.togglePlayPause()
-                                } else {
-                                    QuranAudioPlayerManager.playAyahOnline(
-                                        context = context,
-                                        surahNumber = tappedVerse.surahNumber,
-                                        surahNameAr = tappedVerse.surahNameAr,
-                                        ayahNumber = tappedVerse.ayahNumber,
-                                        page = tappedVerse.page
-                                    )
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = EmeraldGreen,
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            modifier = Modifier
-                                .weight(1.3f)
-                                .height(44.dp)
-                                .testTag("popover_play_ayah_button")
-                        ) {
-                            if (isThisVerseLoading) {
-                                CircularProgressIndicator(
-                                    color = Color.White,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = if (isThisVersePlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = "تشغيل الآية صوتياً",
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (isThisVersePlaying) "إيقاف مؤقت" else "تشغيل صوتي للآية",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-
-                        OutlinedButton(
-                            onClick = { showAudioSettingsDialog = true },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, GoldAccent),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = GoldAccent),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .testTag("popover_audio_settings_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Headphones,
-                                contentDescription = "القارئ والتكرار",
-                                tint = GoldAccent,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = "القارئ / تكرار",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-
-                    // 4. Row 2: Khatmah Reading Position (توقف الختمة) & Hifz Memorization (حفظ للمراجعة)
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Button(
-                                onClick = {
-                                    persistAutoStopPoint(tappedVerse.surahNameAr, tappedVerse.ayahNumber, tappedVerse.page)
-                                    onSaveStopBookmark(tappedVerse.surahNameAr, tappedVerse.ayahNumber, tappedVerse.page)
-                                    Toast.makeText(
-                                        context,
-                                        "تم تثبيت توقف الختمة عند سورة ${tappedVerse.surahNameAr} آية ${tappedVerse.ayahNumber}",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                    floatingPopoverVerse = null
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (isStopBookmark) GoldAccent else RoyalNavyDark,
-                                    contentColor = if (isStopBookmark) Color.White else GoldAccent
-                                ),
-                                border = BorderStroke(1.dp, GoldAccent),
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(42.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isStopBookmark) Icons.Default.BookmarkAdded else Icons.Default.Bookmark,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = if (isStopBookmark) "توقف الختمة ✓" else "تحديد للختمة",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-
-                            Button(
-                                onClick = {
-                                    val added = toggleMemorizedAyah(tappedVerse.surahNumber, tappedVerse.ayahNumber)
-                                    Toast.makeText(
-                                        context,
-                                        if (added) "تم تمييز الآية كمحفوظة للمراجعة ✓" else "تمت إزالة علامة الحفظ عن الآية",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                    floatingPopoverVerse = null
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (isMemorized) EmeraldGreen else RoyalNavyDark,
-                                    contentColor = if (isMemorized) Color.White else EmeraldGreen
-                                ),
-                                border = BorderStroke(1.dp, if (isMemorized) EmeraldGreen else GoldBorder),
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(42.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isMemorized) Icons.Default.CheckCircle else Icons.Default.BookmarkBorder,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = if (isMemorized) "آية محفوظة ✓" else "حفظ للمراجعة",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-
-                        Text(
-                            text = "التصفح للخلف لا ينقص تقدم الختمة • حفظ للمراجعة: تتبع الآيات المحفوظة",
-                            fontSize = 10.sp,
-                            color = Color(0xFF5F4B32),
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        if (!isFixedSurahWerd) {
-                            OutlinedButton(
-                                onClick = {
-                                    val s = tappedVerse.surahNameAr
-                                    val a = tappedVerse.ayahNumber
-                                    val p = tappedVerse.page
-                                    floatingPopoverVerse = null
-                                    if (isKhatmahCompleted || p < khatmahProgressPage) {
-                                        pendingManualKhatmahTarget = Triple(s, a, p)
-                                    } else {
-                                        persistAutoStopPoint(s, a, p)
-                                        onSetKhatmahMarker(s, a, p)
-                                        Toast.makeText(
-                                            context,
-                                            "تم تعيين موضع الختمة عند سورة $s آية $a (ص $p)",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, GoldAccent),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(34.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Bookmark,
-                                    contentDescription = null,
-                                    tint = GoldAccent,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = "تعيين موضع الختمة هنا",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF7A5900),
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                    }
-
-                    // 5. Row 3: Copy Ayah & Share Ayah as Full Text (نسخ الآية + مشاركة الآية مع اسم السورة ورقم الآية)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                val formattedAyah = "﴿ ${tappedVerse.textAr} ﴾\n[سورة ${tappedVerse.surahNameAr} - الآية ${toArabicIndicDigits(tappedVerse.ayahNumber)}]"
-                                clipboard.setPrimaryClip(ClipData.newPlainText("آية كريمة", formattedAyah))
-                                Toast.makeText(
-                                    context,
-                                    "تم نسخ الآية الكريمة (سورة ${tappedVerse.surahNameAr} - آية ${tappedVerse.ayahNumber})",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.2.dp, GoldAccent),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = GoldAccent),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp)
-                                .testTag("popover_copy_ayah_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.ContentCopy,
-                                contentDescription = "نسخ الآية",
-                                tint = GoldAccent,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = "نسخ الآية",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                val shareBody = buildString {
-                                    append("﴿ ${tappedVerse.textAr} ﴾\n\n")
-                                    append("📖 سورة ${tappedVerse.surahNameAr} - الآية ${toArabicIndicDigits(tappedVerse.ayahNumber)} (صفحة ${toArabicIndicDigits(tappedVerse.page)})\n")
-                                    append("— تطبيق محرابي")
-                                }
-                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, shareBody)
-                                }
-                                context.startActivity(Intent.createChooser(sendIntent, "مشاركة الآية الكريمة"))
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.2.dp, EmeraldGreen),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = EmeraldGreen.copy(alpha = 0.12f),
-                                contentColor = EmeraldGreen
-                            ),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp)
-                                .testTag("popover_share_ayah_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Share,
-                                contentDescription = "مشاركة الآية",
-                                tint = EmeraldGreen,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = "مشاركة الآية",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-
-                    // 6. Row 4: Offline Tafsir Al-Muyassar Button (+ Exit Fullscreen if in Fullscreen)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Button(
-                            onClick = {
-                                val v = tappedVerse
-                                floatingPopoverVerse = null
-                                selectedVerseForSheet = v
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = GoldAccent,
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(40.dp)
-                                .testTag("popover_tafsir_muyassar_button")
-                        ) {
-                            Text(
-                                text = "🔎 عرض التفسير الميسر للآية",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color.White,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-
-                        if (isFullScreen) {
-                            OutlinedIconButton(
-                                onClick = {
-                                    floatingPopoverVerse = null
-                                    onToggleFullScreen(false)
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, GoldAccent),
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .testTag("exit_fullscreen_mushaf_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.FullscreenExit,
-                                    contentDescription = "خروج من ملء الشاشة",
-                                    tint = GoldAccent,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
+        FloatingAyahPopoverDialog(
+            headerTitle = "سورة ${tappedVerse.surahNameAr} • الآية ${toArabicIndicDigits(tappedVerse.ayahNumber)}",
+            headerSubtitle = "صفحة ${toArabicIndicDigits(tappedVerse.page)}",
+            ayahAnnotatedText = buildAnnotatedString {
+                appendShamarlyColoredQuranText(
+                    rawText = tappedVerse.textAr,
+                    baseTextColor = Color(0xFF1A110B),
+                    divineNameColor = Color(0xFFC41E3A),
+                    waqfColor = Color(0xFF047857),
+                    bgHighlight = Color.Transparent,
+                    fontSizeSp = 21f,
+                    rubInHizb = tappedVerse.rubInHizb,
+                    endsJuz = false,
+                    juzNumber = tappedVerse.juz
+                )
+            },
+            ayahInlineContent = mushafInlineContent(
+                fontSizeSp = 21f,
+                isNightMode = false,
+                rubInHizb = tappedVerse.rubInHizb,
+                juzNumber = tappedVerse.juz
+            ),
+            isThisVersePlaying = isThisVersePlaying,
+            isThisVerseLoading = isThisVerseLoading,
+            isStopBookmark = isStopBookmark,
+            isMemorized = isMemorized,
+            onDismiss = { floatingPopoverVerse = null },
+            onPlayOrPauseClick = {
+                if (isThisVersePlaying) {
+                    QuranAudioPlayerManager.togglePlayPause()
+                } else {
+                    QuranAudioPlayerManager.playAyahOnline(
+                        context = context,
+                        surahNumber = tappedVerse.surahNumber,
+                        surahNameAr = tappedVerse.surahNameAr,
+                        ayahNumber = tappedVerse.ayahNumber,
+                        page = tappedVerse.page
+                    )
                 }
+            },
+            onOpenAudioSettings = { showAudioSettingsDialog = true },
+            onKhatmahClick = {
+                val s = tappedVerse.surahNameAr
+                val a = tappedVerse.ayahNumber
+                val p = tappedVerse.page
+                floatingPopoverVerse = null
+                if (isFixedSurahWerd) {
+                    persistAutoStopPoint(s, a, p)
+                    onSaveStopBookmark(s, a, p)
+                    Toast.makeText(
+                        context,
+                        "تم تثبيت توقف الختمة عند سورة $s آية $a",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else if (isKhatmahCompleted || p < khatmahProgressPage) {
+                    pendingManualKhatmahTarget = Triple(s, a, p)
+                } else {
+                    persistAutoStopPoint(s, a, p)
+                    onSaveStopBookmark(s, a, p)
+                    onSetKhatmahMarker(s, a, p)
+                    Toast.makeText(
+                        context,
+                        "تم تعيين موضع الختمة عند سورة $s آية $a (ص $p)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
+            onToggleMemorized = {
+                val added = toggleMemorizedAyah(tappedVerse.surahNumber, tappedVerse.ayahNumber)
+                Toast.makeText(
+                    context,
+                    if (added) "تم تمييز الآية كمحفوظة للمراجعة ✓" else "تمت إزالة علامة الحفظ عن الآية",
+                    Toast.LENGTH_SHORT
+                ).show()
+                floatingPopoverVerse = null
+            },
+            onOpenTafsir = {
+                val v = tappedVerse
+                floatingPopoverVerse = null
+                selectedVerseForSheet = v
+            },
+            onCopyAyah = {
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                val formattedAyah = "﴿ ${tappedVerse.textAr} ﴾\n[سورة ${tappedVerse.surahNameAr} - الآية ${toArabicIndicDigits(tappedVerse.ayahNumber)}]"
+                clipboard.setPrimaryClip(ClipData.newPlainText("آية كريمة", formattedAyah))
+                Toast.makeText(
+                    context,
+                    "تم نسخ الآية الكريمة (سورة ${tappedVerse.surahNameAr} - آية ${tappedVerse.ayahNumber})",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
+            onShareAyah = {
+                val shareBody = buildString {
+                    append("﴿ ${tappedVerse.textAr} ﴾\n\n")
+                    append("📖 سورة ${tappedVerse.surahNameAr} - الآية ${toArabicIndicDigits(tappedVerse.ayahNumber)} (صفحة ${toArabicIndicDigits(tappedVerse.page)})\n")
+                    append("— تطبيق محرابي")
+                }
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, shareBody)
+                }
+                context.startActivity(Intent.createChooser(sendIntent, "مشاركة الآية الكريمة"))
             }
-        }
+        )
     }
 
     // Audio & Reciter Settings Dialog (mp3quran.net Reciter Selection & Ayah Repeat Settings)
