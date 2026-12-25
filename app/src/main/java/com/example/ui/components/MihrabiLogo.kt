@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.graphics.BitmapFactory
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -15,18 +16,25 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ui.theme.GoldAccent
+import java.util.concurrent.ConcurrentHashMap
+
+private val cachedLogoBitmaps = ConcurrentHashMap<Int, ImageBitmap>()
 
 /**
  * Premium Islamic Logo Component for "محرابي" (Mihrabi).
@@ -110,8 +118,27 @@ fun MihrabiLogo(
                 ),
             contentAlignment = Alignment.Center
         ) {
+            val context = LocalContext.current
+            val targetPx = with(LocalDensity.current) { size.roundToPx().coerceIn(48, 512) }
+            val bucketPx = if (targetPx <= 128) 128 else if (targetPx <= 256) 256 else 512
+            val logoBitmap = remember(bucketPx) {
+                cachedLogoBitmaps.getOrPut(bucketPx) {
+                    val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeResource(context.resources, R.drawable.app_logo, boundsOpts)
+                    var inSample = 1
+                    val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+                    while (maxDim / (inSample * 2) >= bucketPx) {
+                        inSample *= 2
+                    }
+                    val decodeOpts = BitmapFactory.Options().apply {
+                        inSampleSize = inSample
+                    }
+                    BitmapFactory.decodeResource(context.resources, R.drawable.app_logo, decodeOpts)
+                        .asImageBitmap()
+                }
+            }
             Image(
-                painter = painterResource(id = R.drawable.app_logo),
+                bitmap = logoBitmap,
                 contentDescription = "شعار محرابي",
                 modifier = Modifier
                     .fillMaxSize()

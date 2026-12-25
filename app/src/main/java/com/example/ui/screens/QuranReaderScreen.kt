@@ -1187,62 +1187,85 @@ fun QuranReaderScreen(
     }
 
     // TRUE FLOATING POPUP CARD WHEN USER DOUBLE-TAPS ANY AYAH
-    floatingPopoverVerse?.let { tappedVerse ->
-        val isThisVersePlaying = audioPlaybackState.isPlaying &&
-                audioPlaybackState.currentSurahNumber == tappedVerse.surahNumber &&
-                audioPlaybackState.currentAyahNumber == tappedVerse.ayahNumber &&
+    // Auto-syncs displayed verse with active playback in "استماع للسورة" mode.
+    floatingPopoverVerse?.let { initialTappedVerse ->
+        val isPlaybackActive = audioPlaybackState.isPlaying || audioPlaybackState.isPaused || audioPlaybackState.isLoading
+        val shouldSyncWithPlayer = isPlaybackActive &&
+                !audioPlaybackState.isSingleAyahOnlySession &&
                 !audioPlaybackState.isFullSurahMode
+        val displayedVerse = if (shouldSyncWithPlayer) {
+            OfflineQuranDatabase.getVerse(
+                context = context,
+                surahNumber = audioPlaybackState.currentSurahNumber,
+                ayahNumber = audioPlaybackState.currentAyahNumber
+            ) ?: initialTappedVerse
+        } else {
+            initialTappedVerse
+        }
+
         val isThisVerseLoading = audioPlaybackState.isLoading &&
-                audioPlaybackState.currentSurahNumber == tappedVerse.surahNumber &&
-                audioPlaybackState.currentAyahNumber == tappedVerse.ayahNumber
-        val isMemorized = memorizedAyahKeys.contains("${tappedVerse.surahNumber}:${tappedVerse.ayahNumber}")
-        val isStopBookmark = (bookmarkedSurah == tappedVerse.surahNameAr && bookmarkedAyah == tappedVerse.ayahNumber)
+                audioPlaybackState.currentSurahNumber == displayedVerse.surahNumber &&
+                audioPlaybackState.currentAyahNumber == displayedVerse.ayahNumber
+        val isMemorized = memorizedAyahKeys.contains("${displayedVerse.surahNumber}:${displayedVerse.ayahNumber}")
+        val isStopBookmark = (bookmarkedSurah == displayedVerse.surahNameAr && bookmarkedAyah == displayedVerse.ayahNumber)
 
         FloatingAyahPopoverDialog(
-            headerTitle = "سورة ${tappedVerse.surahNameAr} • الآية ${toArabicIndicDigits(tappedVerse.ayahNumber)}",
-            headerSubtitle = "صفحة ${toArabicIndicDigits(tappedVerse.page)}",
+            headerTitle = "سورة ${displayedVerse.surahNameAr} • الآية ${toArabicIndicDigits(displayedVerse.ayahNumber)}",
+            headerSubtitle = "صفحة ${toArabicIndicDigits(displayedVerse.page)}",
             ayahAnnotatedText = buildAnnotatedString {
                 appendShamarlyColoredQuranText(
-                    rawText = tappedVerse.textAr,
+                    rawText = displayedVerse.textAr,
                     baseTextColor = Color(0xFF1A110B),
                     divineNameColor = Color(0xFFC41E3A),
                     waqfColor = Color(0xFF047857),
                     bgHighlight = Color.Transparent,
                     fontSizeSp = 21f,
-                    rubInHizb = tappedVerse.rubInHizb,
+                    rubInHizb = displayedVerse.rubInHizb,
                     endsJuz = false,
-                    juzNumber = tappedVerse.juz
+                    juzNumber = displayedVerse.juz
                 )
             },
             ayahInlineContent = mushafInlineContent(
                 fontSizeSp = 21f,
                 isNightMode = false,
-                rubInHizb = tappedVerse.rubInHizb,
-                juzNumber = tappedVerse.juz
+                rubInHizb = displayedVerse.rubInHizb,
+                juzNumber = displayedVerse.juz
             ),
-            isThisVersePlaying = isThisVersePlaying,
+            isPlaybackActive = isPlaybackActive,
+            isPlayingNow = audioPlaybackState.isPlaying,
             isThisVerseLoading = isThisVerseLoading,
             isStopBookmark = isStopBookmark,
             isMemorized = isMemorized,
             onDismiss = { floatingPopoverVerse = null },
-            onPlayOrPauseClick = {
-                if (isThisVersePlaying) {
-                    QuranAudioPlayerManager.togglePlayPause()
-                } else {
-                    QuranAudioPlayerManager.playAyahOnline(
-                        context = context,
-                        surahNumber = tappedVerse.surahNumber,
-                        surahNameAr = tappedVerse.surahNameAr,
-                        ayahNumber = tappedVerse.ayahNumber,
-                        page = tappedVerse.page
-                    )
-                }
+            onPlaySingleAyahOnly = {
+                QuranAudioPlayerManager.playSingleAyahOnly(
+                    context = context,
+                    surahNumber = displayedVerse.surahNumber,
+                    surahNameAr = displayedVerse.surahNameAr,
+                    ayahNumber = displayedVerse.ayahNumber,
+                    page = displayedVerse.page
+                )
+            },
+            onPlaySurahFromAyah = {
+                QuranAudioPlayerManager.playSurahFromAyah(
+                    context = context,
+                    surahNumber = displayedVerse.surahNumber,
+                    surahNameAr = displayedVerse.surahNameAr,
+                    ayahNumber = displayedVerse.ayahNumber,
+                    page = displayedVerse.page
+                )
+            },
+            onPauseOrResumeClick = {
+                QuranAudioPlayerManager.togglePlayPause()
+            },
+            onStopPlayback = {
+                QuranAudioPlayerManager.stopPlayback()
             },
             onOpenAudioSettings = { showAudioSettingsDialog = true },
             onKhatmahClick = {
-                val s = tappedVerse.surahNameAr
-                val a = tappedVerse.ayahNumber
-                val p = tappedVerse.page
+                val s = displayedVerse.surahNameAr
+                val a = displayedVerse.ayahNumber
+                val p = displayedVerse.page
                 floatingPopoverVerse = null
                 if (isFixedSurahWerd) {
                     persistAutoStopPoint(s, a, p)
@@ -1266,7 +1289,7 @@ fun QuranReaderScreen(
                 }
             },
             onToggleMemorized = {
-                val added = toggleMemorizedAyah(tappedVerse.surahNumber, tappedVerse.ayahNumber)
+                val added = toggleMemorizedAyah(displayedVerse.surahNumber, displayedVerse.ayahNumber)
                 Toast.makeText(
                     context,
                     if (added) "تم تمييز الآية كمحفوظة للمراجعة ✓" else "تمت إزالة علامة الحفظ عن الآية",
@@ -1275,24 +1298,24 @@ fun QuranReaderScreen(
                 floatingPopoverVerse = null
             },
             onOpenTafsir = {
-                val v = tappedVerse
+                val v = displayedVerse
                 floatingPopoverVerse = null
                 selectedVerseForSheet = v
             },
             onCopyAyah = {
                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                val formattedAyah = "﴿ ${tappedVerse.textAr} ﴾\n[سورة ${tappedVerse.surahNameAr} - الآية ${toArabicIndicDigits(tappedVerse.ayahNumber)}]"
+                val formattedAyah = "﴿ ${displayedVerse.textAr} ﴾\n[سورة ${displayedVerse.surahNameAr} - الآية ${toArabicIndicDigits(displayedVerse.ayahNumber)}]"
                 clipboard.setPrimaryClip(ClipData.newPlainText("آية كريمة", formattedAyah))
                 Toast.makeText(
                     context,
-                    "تم نسخ الآية الكريمة (سورة ${tappedVerse.surahNameAr} - آية ${tappedVerse.ayahNumber})",
+                    "تم نسخ الآية الكريمة (سورة ${displayedVerse.surahNameAr} - آية ${displayedVerse.ayahNumber})",
                     Toast.LENGTH_SHORT
                 ).show()
             },
             onShareAyah = {
                 val shareBody = buildString {
-                    append("﴿ ${tappedVerse.textAr} ﴾\n\n")
-                    append("📖 سورة ${tappedVerse.surahNameAr} - الآية ${toArabicIndicDigits(tappedVerse.ayahNumber)} (صفحة ${toArabicIndicDigits(tappedVerse.page)})\n")
+                    append("﴿ ${displayedVerse.textAr} ﴾\n\n")
+                    append("📖 سورة ${displayedVerse.surahNameAr} - الآية ${toArabicIndicDigits(displayedVerse.ayahNumber)} (صفحة ${toArabicIndicDigits(displayedVerse.page)})\n")
                     append("— تطبيق محرابي")
                 }
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
@@ -2173,7 +2196,11 @@ private fun QuranAudioSettingsDialog(
     }
 
     LaunchedEffect(playbackState.selectedReciter.id) {
-        QuranAudioPlayerManager.refreshOfflineStorageStats(context, playbackState.selectedReciter)
+        QuranAudioPlayerManager.refreshOfflineStorageStats(
+            context,
+            playbackState.selectedReciter,
+            forceRefresh = false
+        )
     }
 
     val repeatOptions = listOf(
@@ -2211,17 +2238,19 @@ private fun QuranAudioSettingsDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 // Full Surah Stream / Offline Play Button
-                val isCurrentSurahOffline = remember(
-                    playbackState.selectedReciter.id,
-                    currentSurahNumber,
-                    downloadState.downloadedSurahsCount,
-                    downloadState.downloadedAyahsCount
+                val isCurrentSurahOffline by produceState(
+                    initialValue = false,
+                    key1 = playbackState.selectedReciter.id,
+                    key2 = currentSurahNumber,
+                    key3 = downloadState.downloadedSurahsCount to downloadState.downloadedAyahsCount
                 ) {
-                    QuranAudioPlayerManager.isSurahDownloadedOffline(
-                        context,
-                        playbackState.selectedReciter.id,
-                        currentSurahNumber
-                    )
+                    value = withContext(Dispatchers.IO) {
+                        QuranAudioPlayerManager.isSurahDownloadedOffline(
+                            context,
+                            playbackState.selectedReciter.id,
+                            currentSurahNumber
+                        )
+                    }
                 }
 
                 Button(
@@ -2288,8 +2317,13 @@ private fun QuranAudioSettingsDialog(
                                     color = EmeraldGreen,
                                     fontSize = 11.5.sp
                                 )
-                                val extFolderLabel = remember(downloadState.totalStorageMb) {
-                                    ExternalSafAudioStorage.getConfiguredFolderLabel(context)
+                                val extFolderLabel by produceState<String?>(
+                                    initialValue = null,
+                                    key1 = downloadState.totalStorageMb
+                                ) {
+                                    value = withContext(Dispatchers.IO) {
+                                        ExternalSafAudioStorage.getConfiguredFolderLabel(context)
+                                    }
                                 }
                                 Text(
                                     text = if (extFolderLabel != null) {
@@ -2369,17 +2403,19 @@ private fun QuranAudioSettingsDialog(
                                     QuranDataHelper.getSurahByNumber(selectedSurahToDownload)
                                         ?: QuranDataHelper.surahs.first()
                                 }
-                                val isThisSurahDownloaded = remember(
-                                    playbackState.selectedReciter.id,
-                                    selectedSurahToDownload,
-                                    downloadState.downloadedSurahsCount,
-                                    downloadState.downloadedAyahsCount
+                                val isThisSurahDownloaded by produceState(
+                                    initialValue = false,
+                                    key1 = playbackState.selectedReciter.id,
+                                    key2 = selectedSurahToDownload,
+                                    key3 = downloadState.downloadedSurahsCount to downloadState.downloadedAyahsCount
                                 ) {
-                                    QuranAudioPlayerManager.isSurahDownloadedOffline(
-                                        context,
-                                        playbackState.selectedReciter.id,
-                                        selectedSurahToDownload
-                                    )
+                                    value = withContext(Dispatchers.IO) {
+                                        QuranAudioPlayerManager.isSurahDownloadedOffline(
+                                            context,
+                                            playbackState.selectedReciter.id,
+                                            selectedSurahToDownload
+                                        )
+                                    }
                                 }
 
                                 Text(
@@ -2496,17 +2532,19 @@ private fun QuranAudioSettingsDialog(
                             }
 
                             OfflineDownloadScope.JUZ -> {
-                                val isThisJuzDownloaded = remember(
-                                    playbackState.selectedReciter.id,
-                                    selectedJuzToDownload,
-                                    downloadState.downloadedSurahsCount,
-                                    downloadState.downloadedAyahsCount
+                                val isThisJuzDownloaded by produceState(
+                                    initialValue = false,
+                                    key1 = playbackState.selectedReciter.id,
+                                    key2 = selectedJuzToDownload,
+                                    key3 = downloadState.downloadedSurahsCount to downloadState.downloadedAyahsCount
                                 ) {
-                                    QuranAudioPlayerManager.isJuzDownloadedOffline(
-                                        context,
-                                        playbackState.selectedReciter.id,
-                                        selectedJuzToDownload
-                                    )
+                                    value = withContext(Dispatchers.IO) {
+                                        QuranAudioPlayerManager.isJuzDownloadedOffline(
+                                            context,
+                                            playbackState.selectedReciter.id,
+                                            selectedJuzToDownload
+                                        )
+                                    }
                                 }
 
                                 Text(
@@ -2716,19 +2754,24 @@ private fun QuranAudioSettingsDialog(
                             )
                         }
 
-                        if (!downloadState.isDownloading && (downloadState.downloadedSurahsCount > 0 || downloadState.downloadedAyahsCount > 0)) {
+                        if (!downloadState.isDownloading && (downloadState.isDeleting || downloadState.downloadedSurahsCount > 0 || downloadState.downloadedAyahsCount > 0)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "محفوظ أوفلاين: ${downloadState.downloadedSurahsCount} سورة • ${downloadState.downloadedAyahsCount} آية",
+                                    text = if (downloadState.isDeleting) {
+                                        "جاري حذف الملفات..."
+                                    } else {
+                                        "محفوظ أوفلاين: ${downloadState.downloadedSurahsCount} سورة • ${downloadState.downloadedAyahsCount} آية"
+                                    },
                                     fontSize = 10.5.sp,
                                     color = GoldAccent,
                                     fontWeight = FontWeight.Bold
                                 )
                                 TextButton(
+                                    enabled = !downloadState.isDeleting,
                                     onClick = {
                                         QuranAudioPlayerManager.deleteOfflineAudioForReciter(
                                             context,
@@ -2737,15 +2780,23 @@ private fun QuranAudioSettingsDialog(
                                     },
                                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Delete,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(14.dp)
-                                    )
+                                    if (downloadState.isDeleting) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
                                     Spacer(modifier = Modifier.width(3.dp))
                                     Text(
-                                        text = "مسح الملفات المحملة",
+                                        text = if (downloadState.isDeleting) "جاري المسح..." else "مسح الملفات المحملة",
                                         fontSize = 10.5.sp,
                                         color = MaterialTheme.colorScheme.error,
                                         fontWeight = FontWeight.Bold
@@ -2851,12 +2902,47 @@ private fun QuranAudioSettingsDialog(
                                 colors = RadioButtonDefaults.colors(selectedColor = EmeraldGreen)
                             )
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "الشيخ ${reciter.nameAr}",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "الشيخ ${reciter.nameAr}",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (reciter.supportsOfflineWordTimings) {
+                                            EmeraldGreen.copy(alpha = 0.14f)
+                                        } else {
+                                            GoldAccent.copy(alpha = 0.18f)
+                                        },
+                                        border = BorderStroke(
+                                            0.6.dp,
+                                            if (reciter.supportsOfflineWordTimings) EmeraldGreen else GoldAccent
+                                        )
+                                    ) {
+                                        Text(
+                                            text = if (reciter.supportsOfflineWordTimings) {
+                                                "آيات + كلمات أوفلاين"
+                                            } else {
+                                                "آيات فقط أوفلاين"
+                                            },
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (reciter.supportsOfflineWordTimings) EmeraldGreen else GoldAccent,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
                                 Text(
                                     text = reciter.styleAr,
                                     fontSize = 10.5.sp,

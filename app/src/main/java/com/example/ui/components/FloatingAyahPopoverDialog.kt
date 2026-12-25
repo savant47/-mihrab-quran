@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -34,6 +35,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,11 +61,12 @@ import com.example.ui.theme.MushafQuranFontFamily
 
 private val SecondaryButtonContainer = Color(0xFFF3E9D2)
 private val SecondaryTextMuted = Color(0xFF5F4B32)
+private val StopRedColor = Color(0xFFB3261E)
 
 /**
  * Floating action popover shown when the user double-taps an ayah in the Mushaf.
- * Uses a unified 3-state color system: Primary (EmeraldGreen), Active (GoldAccent),
- * and Secondary (warm light cream with thin border and dark ink text).
+ * Supports separate "سماع الآية فقط" and "استماع للسورة" controls when stopped,
+ * and Pause/Resume + Stop controls while active.
  */
 @Composable
 fun FloatingAyahPopoverDialog(
@@ -71,12 +74,16 @@ fun FloatingAyahPopoverDialog(
     headerSubtitle: String,
     ayahAnnotatedText: AnnotatedString,
     ayahInlineContent: Map<String, InlineTextContent>,
-    isThisVersePlaying: Boolean,
+    isPlaybackActive: Boolean,
+    isPlayingNow: Boolean,
     isThisVerseLoading: Boolean,
     isStopBookmark: Boolean,
     isMemorized: Boolean,
     onDismiss: () -> Unit,
-    onPlayOrPauseClick: () -> Unit,
+    onPlaySingleAyahOnly: () -> Unit,
+    onPlaySurahFromAyah: () -> Unit,
+    onPauseOrResumeClick: () -> Unit,
+    onStopPlayback: () -> Unit,
     onOpenAudioSettings: () -> Unit,
     onKhatmahClick: () -> Unit,
     onToggleMemorized: () -> Unit,
@@ -174,59 +181,165 @@ fun FloatingAyahPopoverDialog(
                     )
                 }
 
-                // Row 1: Recitation (Primary: Listen to Ayah + Secondary: Reciter & Repeat)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Button(
-                        onClick = onPlayOrPauseClick,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = EmeraldGreen,
-                            contentColor = Color.White
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                        modifier = Modifier
-                            .weight(1.3f)
-                            .height(44.dp)
-                            .testTag("popover_play_ayah_button")
+                // Row 1: Recitation controls
+                if (isPlaybackActive) {
+                    // Active playback (either single ayah or surah): Pause/Resume + Stop
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (isThisVerseLoading) {
-                            CircularProgressIndicator(
-                                color = Color.White,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        } else {
-                            Icon(
-                                imageVector = if (isThisVersePlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = "استماع للآية",
-                                modifier = Modifier.size(20.dp)
+                        Button(
+                            onClick = onPauseOrResumeClick,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = EmeraldGreen,
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1.15f)
+                                .height(44.dp)
+                                .testTag("popover_pause_resume_button")
+                        ) {
+                            if (isThisVerseLoading) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (isPlayingNow) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = if (isPlayingNow) "إيقاف مؤقت" else "استكمال",
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (isPlayingNow) "إيقاف مؤقت" else "استكمال",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (isThisVersePlaying) "إيقاف مؤقت" else "استماع للآية",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
 
-                    PopoverSecondaryOrActiveButton(
-                        text = "القارئ والتكرار",
-                        icon = Icons.Default.Headphones,
-                        isActive = false,
-                        onClick = onOpenAudioSettings,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .testTag("popover_audio_settings_button")
-                    )
+                        Button(
+                            onClick = onStopPlayback,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error.takeIf { it != Color.Unspecified } ?: StopRedColor,
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(0.85f)
+                                .height(44.dp)
+                                .testTag("popover_stop_playback_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Stop,
+                                contentDescription = "إيقاف",
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "إيقاف",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                } else {
+                    // Stopped state: Single Ayah Only + Continue Surah
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = onPlaySingleAyahOnly,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = EmeraldGreen,
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .testTag("popover_play_ayah_button")
+                        ) {
+                            if (isThisVerseLoading) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = "سماع الآية فقط",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "سماع الآية فقط",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Button(
+                            onClick = onPlaySurahFromAyah,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = GoldAccent,
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .testTag("popover_play_surah_from_ayah_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "استماع للسورة",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "استماع للسورة",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
+
+                // Reciter & Repeat settings button (always clear and unclipped)
+                PopoverSecondaryOrActiveButton(
+                    text = "القارئ والتكرار",
+                    icon = Icons.Default.Headphones,
+                    isActive = false,
+                    onClick = onOpenAudioSettings,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                        .testTag("popover_audio_settings_button")
+                )
 
                 // Row 2: Bookmarks (Smart Khatmah Position + Memorized for Review)
                 Row(

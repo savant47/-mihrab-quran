@@ -1000,59 +1000,70 @@ fun ComprehensiveSettingsAndGuideTab(
                             .padding(vertical = 12.dp)
                     )
                 } else {
-                    readingLogs.take(25).forEach { log ->
-                        val dateFormatted = remember(log.timestampMillis) {
-                            try {
-                                SimpleDateFormat("yyyy/MM/dd - hh:mm a", Locale.getDefault()).format(Date(log.timestampMillis))
-                            } catch (_: Exception) {
-                                ""
+                    val formattedLogs by produceState(
+                        initialValue = emptyList<Pair<ReadingLog, String>>(),
+                        key1 = readingLogs
+                    ) {
+                        value = withContext(Dispatchers.Default) {
+                            val sdf = SimpleDateFormat("yyyy/MM/dd - hh:mm a", Locale.getDefault())
+                            readingLogs.take(25).map { log ->
+                                val formatted = try {
+                                    sdf.format(Date(log.timestampMillis))
+                                } catch (_: Exception) {
+                                    ""
+                                }
+                                log to formatted
                             }
                         }
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = Color(0xFFFDF8EC),
-                            border = BorderStroke(0.8.dp, GoldBorder),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { onOpenHistoryEntry(log) }
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "سورة ${log.surah} - آية ${log.ayah}",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 14.sp,
-                                        color = EmeraldGreen
-                                    )
-                                    Text(
-                                        text = "+${log.pagesReadToday} صفحة",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 12.5.sp,
-                                        color = GoldAccent
-                                    )
-                                }
-                                if (dateFormatted.isNotBlank()) {
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = dateFormatted,
-                                        fontSize = 10.5.sp,
-                                        color = Color(0xFF1A110B).copy(alpha = 0.55f)
-                                    )
-                                }
-                                if (log.reflectionSummary.isNotBlank()) {
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = log.reflectionSummary,
-                                        fontSize = 12.5.sp,
-                                        color = Color(0xFF1A110B),
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                    }
+                    formattedLogs.forEach { (log, dateFormatted) ->
+                        key(log.logId) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFFFDF8EC),
+                                border = BorderStroke(0.8.dp, GoldBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onOpenHistoryEntry(log) }
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "سورة ${log.surah} - آية ${log.ayah}",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp,
+                                            color = EmeraldGreen
+                                        )
+                                        Text(
+                                            text = "+${log.pagesReadToday} صفحة",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.5.sp,
+                                            color = GoldAccent
+                                        )
+                                    }
+                                    if (dateFormatted.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = dateFormatted,
+                                            fontSize = 10.5.sp,
+                                            color = Color(0xFF1A110B).copy(alpha = 0.55f)
+                                        )
+                                    }
+                                    if (log.reflectionSummary.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = log.reflectionSummary,
+                                            fontSize = 12.5.sp,
+                                            color = Color(0xFF1A110B),
+                                            maxLines = 3,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }

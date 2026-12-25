@@ -44,6 +44,13 @@ data class QuranReciter(
     val mp3QuranReadId: Int? = null
 ) {
     /**
+     * True if this reciter's source (Quran.com API v4) provides word-level timing segments
+     * inside `timings_XXX.json` for offline word pronunciation.
+     */
+    val supportsOfflineWordTimings: Boolean
+        get() = quranComReciterId != null
+
+    /**
      * Full Surah streaming URL directly from mp3quran.net servers (https://www.mp3quran.net/ar)
      */
     fun getMp3QuranSurahUrl(surahNumber: Int): String {
@@ -63,8 +70,10 @@ data class QuranReciter(
 
 data class QuranAudioPlaybackState(
     val isPlaying: Boolean = false,
+    val isPaused: Boolean = false,
     val isLoading: Boolean = false,
     val isFullSurahMode: Boolean = false,
+    val isSingleAyahOnlySession: Boolean = false,
     val isPlayingOfflineFile: Boolean = false,
     val currentSurahNumber: Int = 1,
     val currentSurahNameAr: String = "الفاتحة",
@@ -96,6 +105,7 @@ enum class OfflineDownloadScope {
 
 data class OfflineAudioDownloadState(
     val isDownloading: Boolean = false,
+    val isDeleting: Boolean = false,
     val activeScope: OfflineDownloadScope? = null,
     val reciterId: String = "",
     val reciterNameAr: String = "",
@@ -255,7 +265,7 @@ object QuranAudioPlayerManager {
             targetRepeatCount = repeatCount,
             autoAdvanceNextAyah = autoAdvance
         )
-        refreshOfflineStorageStats(context, reciter)
+        refreshOfflineStorageStats(context, reciter, forceRefresh = false)
     }
 
     fun selectReciter(context: Context, reciter: QuranReciter) {
@@ -388,34 +398,52 @@ object QuranAudioPlayerManager {
         }
     }
 
-    fun refreshOfflineStorageStats(context: Context, reciter: QuranReciter = _playbackState.value.selectedReciter) {
+    private val storageStatsRefreshLock = Any()
+
+    fun refreshOfflineStorageStats(
+        context: Context,
+        reciter: QuranReciter = _playbackState.value.selectedReciter,
+        forceRefresh: Boolean = true
+    ) {
         val appCtx = context.applicationContext
-        val (extSurahs, extAyahs, extBytes) = ExternalSafAudioStorage.scanExternalStats(appCtx, reciter.id, forceRefresh = true)
-        val (pubSurahs, pubAyahs, pubBytes) = PublicQuranAudioStorage.scanPublicStats(appCtx, reciter.id, forceRefresh = true)
-        val dir = getReciterOfflineDir(appCtx, reciter.id)
-        val files = dir.listFiles().orEmpty()
-        var totalBytes = extBytes + pubBytes
-        var surahsCount = extSurahs + pubSurahs
-        var ayahsCount = extAyahs + pubAyahs
-        for (f in files) {
-            if (f.isFile && !f.name.endsWith(".tmp") && f.length() > MIN_VALID_AUDIO_BYTES) {
-                val inExt = ExternalSafAudioStorage.hasValidExternalFile(appCtx, reciter.id, f.name)
-                val inPub = PublicQuranAudioStorage.hasValidPublicFile(appCtx, reciter.id, f.name)
-                if (!inExt && !inPub) {
-                    totalBytes += f.length()
-                    if (f.name.startsWith("surah_")) surahsCount++
-                    else if (f.name.startsWith("ayah_")) ayahsCount++
+        audioScope.launch {
+            synchronized(storageStatsRefreshLock) {
+                val (extSurahs, extAyahs, extBytes) = ExternalSafAudioStorage.scanExternalStats(
+                    appCtx,
+                    reciter.id,
+                    forceRefresh = forceRefresh
+                )
+                val (pubSurahs, pubAyahs, pubBytes) = PublicQuranAudioStorage.scanPublicStats(
+                    appCtx,
+                    reciter.id,
+                    forceRefresh = forceRefresh
+                )
+                val dir = getReciterOfflineDir(appCtx, reciter.id)
+                val files = dir.listFiles().orEmpty()
+                var totalBytes = extBytes + pubBytes
+                var surahsCount = extSurahs + pubSurahs
+                var ayahsCount = extAyahs + pubAyahs
+                for (f in files) {
+                    if (f.isFile && !f.name.endsWith(".tmp") && f.length() > MIN_VALID_AUDIO_BYTES) {
+                        val inExt = ExternalSafAudioStorage.hasValidExternalFile(appCtx, reciter.id, f.name)
+                        val inPub = PublicQuranAudioStorage.hasValidPublicFile(appCtx, reciter.id, f.name)
+                        if (!inExt && !inPub) {
+                            totalBytes += f.length()
+                            if (f.name.startsWith("surah_")) surahsCount++
+                            else if (f.name.startsWith("ayah_")) ayahsCount++
+                        }
+                    }
                 }
+                val sizeMb = (totalBytes.toFloat() / (1024f * 1024f))
+                _downloadState.value = _downloadState.value.copy(
+                    reciterId = reciter.id,
+                    reciterNameAr = reciter.nameAr,
+                    downloadedSurahsCount = surahsCount,
+                    downloadedAyahsCount = ayahsCount,
+                    totalStorageMb = sizeMb
+                )
             }
         }
-        val sizeMb = (totalBytes.toFloat() / (1024f * 1024f))
-        _downloadState.value = _downloadState.value.copy(
-            reciterId = reciter.id,
-            reciterNameAr = reciter.nameAr,
-            downloadedSurahsCount = surahsCount,
-            downloadedAyahsCount = ayahsCount,
-            totalStorageMb = sizeMb
-        )
     }
 
     /**
@@ -734,23 +762,48 @@ object QuranAudioPlayerManager {
     }
 
     fun deleteOfflineAudioForReciter(context: Context, reciter: QuranReciter = _playbackState.value.selectedReciter) {
+        if (_downloadState.value.isDeleting) return
         val appCtx = context.applicationContext
         cancelActiveDownload(silent = true)
-        val extDeleted = ExternalSafAudioStorage.deleteAllExternalFilesForReciter(appCtx, reciter.id)
-        val pubDeleted = PublicQuranAudioStorage.deleteAllPublicFilesForReciter(appCtx, reciter.id)
-        val dir = getReciterOfflineDir(appCtx, reciter.id)
-        var deletedCount = extDeleted + pubDeleted
-        dir.listFiles()?.forEach { f ->
-            if (f.isFile && f.delete()) {
-                deletedCount++
-            }
-        }
-        AppDiagnosticLogger.logDownload("حذف الملفات الصوتية الأوفلاين", "القارئ: ${reciter.nameAr} • المحذوف: $deletedCount")
-        refreshOfflineStorageStats(appCtx, reciter)
         _downloadState.value = _downloadState.value.copy(
-            statusMessage = "تم حذف الملفات المحملة أوفلاين للقارئ ${reciter.nameAr}",
+            isDeleting = true,
+            statusMessage = "جاري مسح الملفات الصوتية المحملة...",
             errorMessage = null
         )
+        downloadScope.launch {
+            try {
+                val extDeleted = ExternalSafAudioStorage.deleteAllExternalFilesForReciter(appCtx, reciter.id)
+                val pubDeleted = PublicQuranAudioStorage.deleteAllPublicFilesForReciter(appCtx, reciter.id)
+                val dir = getReciterOfflineDir(appCtx, reciter.id)
+                var deletedCount = extDeleted + pubDeleted
+                dir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.delete()) {
+                        deletedCount++
+                    }
+                }
+                ExternalSafAudioStorage.invalidateCache()
+                PublicQuranAudioStorage.invalidateCache(reciter.id)
+                AppDiagnosticLogger.logDownload(
+                    "حذف الملفات الصوتية الأوفلاين",
+                    "القارئ: ${reciter.nameAr} • المحذوف: $deletedCount"
+                )
+                refreshOfflineStorageStats(appCtx, reciter, forceRefresh = true)
+                _downloadState.value = _downloadState.value.copy(
+                    isDeleting = false,
+                    downloadedSurahsCount = 0,
+                    downloadedAyahsCount = 0,
+                    totalStorageMb = 0f,
+                    statusMessage = "تم حذف الملفات المحملة أوفلاين للقارئ ${reciter.nameAr}",
+                    errorMessage = null
+                )
+            } catch (e: Exception) {
+                AppDiagnosticLogger.logError("DeleteOfflineAudio", e.localizedMessage ?: "Error", e)
+                _downloadState.value = _downloadState.value.copy(
+                    isDeleting = false,
+                    errorMessage = "تعذر حذف بعض الملفات الصوتية."
+                )
+            }
+        }
     }
 
     private fun downloadAudioForReciterIfMissing(
@@ -968,6 +1021,50 @@ object QuranAudioPlayerManager {
     }
 
     /**
+     * Plays ONLY the specified Ayah (respecting repeat count), then stops completely
+     * and never advances to the next ayah (overrides autoAdvanceNextAyah for this session).
+     */
+    fun playSingleAyahOnly(
+        context: Context,
+        surahNumber: Int,
+        surahNameAr: String,
+        ayahNumber: Int,
+        page: Int
+    ) {
+        playAyahOnline(
+            context = context,
+            surahNumber = surahNumber,
+            surahNameAr = surahNameAr,
+            ayahNumber = ayahNumber,
+            page = page,
+            repeatIteration = 1,
+            singleAyahOnlyOverride = true
+        )
+    }
+
+    /**
+     * Starts Surah continuous recitation from the specified Ayah and auto-advances
+     * through subsequent ayahs in the Surah.
+     */
+    fun playSurahFromAyah(
+        context: Context,
+        surahNumber: Int,
+        surahNameAr: String,
+        ayahNumber: Int,
+        page: Int
+    ) {
+        playAyahOnline(
+            context = context,
+            surahNumber = surahNumber,
+            surahNameAr = surahNameAr,
+            ayahNumber = ayahNumber,
+            page = page,
+            repeatIteration = 1,
+            singleAyahOnlyOverride = false
+        )
+    }
+
+    /**
      * Plays a specific Ayah with strict Offline-First priority on Dispatchers.IO (zero Main-Thread blocking):
      * 1) Offline `surah_XXX.mp3` + `timings_XXX.json` segment [timestampFromMs, timestampToMs] (gapless repeat & auto-advance).
      * 2) Offline individual `ayah_XXX_YYY.mp3`.
@@ -979,7 +1076,8 @@ object QuranAudioPlayerManager {
         surahNameAr: String,
         ayahNumber: Int,
         page: Int,
-        repeatIteration: Int = 1
+        repeatIteration: Int = 1,
+        singleAyahOnlyOverride: Boolean? = null
     ) {
         val gen = playbackGeneration.incrementAndGet()
         onlinePrepareTimeoutJob?.cancel()
@@ -988,11 +1086,14 @@ object QuranAudioPlayerManager {
         val appCtx = context.applicationContext
         val state = _playbackState.value
         val reciter = state.selectedReciter
+        val isSingleOnly = singleAyahOnlyOverride ?: state.isSingleAyahOnlySession
 
         _playbackState.value = state.copy(
             isPlaying = false,
+            isPaused = false,
             isLoading = true,
             isFullSurahMode = false,
+            isSingleAyahOnlySession = isSingleOnly,
             isPlayingOfflineFile = false,
             currentSurahNumber = surahNumber,
             currentSurahNameAr = surahNameAr,
@@ -1092,6 +1193,7 @@ object QuranAudioPlayerManager {
                     player.start()
                     _playbackState.value = _playbackState.value.copy(
                         isPlaying = true,
+                        isPaused = false,
                         isLoading = false,
                         isPlayingOfflineFile = usedOffline,
                         errorMessage = null
@@ -1191,6 +1293,7 @@ object QuranAudioPlayerManager {
                 player.start()
                 _playbackState.value = _playbackState.value.copy(
                     isPlaying = true,
+                    isPaused = false,
                     isLoading = false,
                     isFullSurahMode = false,
                     isPlayingOfflineFile = true,
@@ -1267,6 +1370,7 @@ object QuranAudioPlayerManager {
 
                 if (posMs >= activeTiming.timestampToMs) {
                     val targetRepeats = state.targetRepeatCount
+                    val shouldAdvance = !state.isSingleAyahOnlySession && state.autoAdvanceNextAyah
                     if (targetRepeats == -1 || state.currentRepeatIteration < targetRepeats) {
                         val nextIter = state.currentRepeatIteration + 1
                         try {
@@ -1275,7 +1379,7 @@ object QuranAudioPlayerManager {
                         } catch (_: Exception) {
                             break
                         }
-                    } else if (state.autoAdvanceNextAyah) {
+                    } else if (shouldAdvance) {
                         val nextAyahNum = activeAyah + 1
                         val nextTiming = timings.ayahs[nextAyahNum]
                         val nextVerse = OfflineQuranDatabase.getVerse(context, surahNumber, nextAyahNum)
@@ -1418,6 +1522,7 @@ object QuranAudioPlayerManager {
                 player.start()
                 _playbackState.value = _playbackState.value.copy(
                     isPlaying = true,
+                    isPaused = false,
                     isLoading = false,
                     isFullSurahMode = true,
                     isPlayingOfflineFile = usedOffline,
@@ -1488,8 +1593,8 @@ object QuranAudioPlayerManager {
             return
         }
 
-        // 2. If repeat finished and autoAdvanceNextAyah is enabled, play next Ayah
-        if (current.autoAdvanceNextAyah) {
+        // 2. If repeat finished and autoAdvanceNextAyah is enabled (and NOT single-ayah-only session), play next Ayah
+        if (!current.isSingleAyahOnlySession && current.autoAdvanceNextAyah) {
             val nextVerse = findNextVerse(context, current.currentSurahNumber, current.currentAyahNumber)
             if (nextVerse != null) {
                 playAyahOnline(
@@ -1498,7 +1603,8 @@ object QuranAudioPlayerManager {
                     surahNameAr = nextVerse.surahNameAr,
                     ayahNumber = nextVerse.ayahNumber,
                     page = nextVerse.page,
-                    repeatIteration = 1
+                    repeatIteration = 1,
+                    singleAyahOnlyOverride = false
                 )
                 return
             }
@@ -1560,7 +1666,10 @@ object QuranAudioPlayerManager {
 
     fun togglePlayPause() {
         val currentlyPlaying = _playbackState.value.isPlaying
-        _playbackState.value = _playbackState.value.copy(isPlaying = !currentlyPlaying)
+        _playbackState.value = _playbackState.value.copy(
+            isPlaying = !currentlyPlaying,
+            isPaused = currentlyPlaying
+        )
         audioScope.launch {
             try {
                 val player = synchronized(mainPlayerLock) { mediaPlayer }
@@ -1586,7 +1695,9 @@ object QuranAudioPlayerManager {
         ayahSliceMonitorJob?.cancel()
         _playbackState.value = _playbackState.value.copy(
             isPlaying = false,
+            isPaused = false,
             isLoading = false,
+            isSingleAyahOnlySession = false,
             currentRepeatIteration = 1
         )
         stopWordPronunciation()
@@ -1596,10 +1707,15 @@ object QuranAudioPlayerManager {
     }
 
     /**
-     * Pronounces a single Quranic word twice consecutively (2x) with Offline-First priority:
-     * 1) Local WBW cache (`wbw_word_cache/{sss}_{aaa}_{www}.mp3`).
-     * 2) Offline Surah MP3 + word segments from `timings_XXX.json` ([startMs - 40, endMs + 40]).
-     * 3) Online WBW download -> cached locally for future offline use (5s timeout); shows gentle toast if offline.
+     * Pronounces a single Quranic word twice consecutively (2x) with strict Offline-First priority:
+     * - For reciters with word-level segments (Quran.com API v4):
+     *   1) Offline Surah MP3 + `timings_XXX.json` word segment `[startMs - 40, endMs + 40]` FIRST before any network call.
+     *   2) Local WBW cache (`wbw_word_cache/{sss}_{aaa}_{www}.mp3`).
+     *   3) Online WBW download -> cache locally for future offline use.
+     * - For reciters WITHOUT word-level segments (e.g., أحمد بن علي العجمي):
+     *   1) Local WBW cache FIRST.
+     *   2) If online: play online WBW and auto-save to local cache.
+     *   3) If offline: NEVER play full ayah; show a gentle non-blocking Toast.
      */
     fun playSingleWordTwice(
         context: Context,
@@ -1638,13 +1754,38 @@ object QuranAudioPlayerManager {
         val ayah3 = String.format(Locale.US, "%03d", ayahNumber.coerceAtLeast(1))
         val word3 = String.format(Locale.US, "%03d", safeWordIdx)
         val primaryWbwUrl = "https://audio.qurancdn.com/wbw/${surah3}_${ayah3}_${word3}.mp3"
+        val noOfflineWordToast = "نطق هذه الكلمة يتطلب إنترنت لهذا القارئ (أو اختر قارئاً يدعم توقيتات الكلمات أوفلاين)"
 
         downloadScope.launch {
             if (wordPlaybackGeneration.get() != gen) return@launch
             releaseWordMediaPlayerOnly()
             if (wordPlaybackGeneration.get() != gen) return@launch
 
-            // 1) Check local WBW cache
+            val reciter = _playbackState.value.selectedReciter
+            val surahFileName = getSurahFileName(surahNumber)
+
+            // 1) For reciters supporting word-level segments: ALWAYS try offline SAF/local surah segment FIRST before any network call
+            if (reciter.supportsOfflineWordTimings) {
+                val hasSurahOffline = hasValidOfflineAudio(appCtx, reciter.id, surahFileName)
+                val timings = QuranTimingsRepository.getCachedSurahTimingsOffline(appCtx, reciter.id, surahNumber)
+                val segment = timings?.ayahs?.get(ayahNumber)?.segments?.find { it.wordIndex1Based == safeWordIdx }
+                if (hasSurahOffline && segment != null) {
+                    val startMs = (segment.startMs - 40L).coerceAtLeast(0L)
+                    val endMs = (segment.endMs + 40L).coerceAtLeast(startMs + 180L)
+                    playWordSegmentFromSurahTwice(
+                        context = appCtx,
+                        reciterId = reciter.id,
+                        surahFileName = surahFileName,
+                        wordKey = wordKey,
+                        startMs = startMs,
+                        endMs = endMs,
+                        generation = gen
+                    )
+                    return@launch
+                }
+            }
+
+            // 2) Check local WBW cache
             val wbwCacheFile = QuranTimingsRepository.getWbwCacheFile(appCtx, surahNumber, ayahNumber, safeWordIdx)
             if (wbwCacheFile.exists() && wbwCacheFile.length() > MIN_VALID_AUDIO_BYTES) {
                 playWordFromUrlTwice(
@@ -1662,32 +1803,12 @@ object QuranAudioPlayerManager {
                 return@launch
             }
 
-            // 2) Check offline Surah MP3 + word segments in timings_XXX.json
-            val reciter = _playbackState.value.selectedReciter
-            val surahFileName = getSurahFileName(surahNumber)
-            val hasSurahOffline = hasValidOfflineAudio(appCtx, reciter.id, surahFileName)
-            val timings = QuranTimingsRepository.getCachedSurahTimingsOffline(appCtx, reciter.id, surahNumber)
-            val segment = timings?.ayahs?.get(ayahNumber)?.segments?.find { it.wordIndex1Based == safeWordIdx }
-            if (hasSurahOffline && segment != null) {
-                val startMs = (segment.startMs - 40L).coerceAtLeast(0L)
-                val endMs = (segment.endMs + 40L).coerceAtLeast(startMs + 180L)
-                playWordSegmentFromSurahTwice(
-                    context = appCtx,
-                    reciterId = reciter.id,
-                    surahFileName = surahFileName,
-                    wordKey = wordKey,
-                    startMs = startMs,
-                    endMs = endMs,
-                    generation = gen
-                )
-                return@launch
-            }
-
-            // 3) Online WBW download -> cache -> play twice
+            // 3) Online WBW download -> auto-cache locally -> play twice.
+            //    If offline: NEVER play full ayah or ayah slice; show gentle non-blocking Toast.
             if (!isNetworkAvailable(appCtx)) {
                 if (wordPlaybackGeneration.get() == gen) {
                     stopWordPronunciation()
-                    showNonBlockingToast(appCtx, "الكلمة غير متوفرة أوفلاين — يرجى الاتصال بالإنترنت أو تحميل السورة")
+                    showNonBlockingToast(appCtx, noOfflineWordToast)
                 }
                 return@launch
             }
@@ -1709,7 +1830,7 @@ object QuranAudioPlayerManager {
                 )
             } else {
                 stopWordPronunciation()
-                showNonBlockingToast(appCtx, "تعذر نطق الكلمة — تحقق من الاتصال بالإنترنت")
+                showNonBlockingToast(appCtx, noOfflineWordToast)
             }
         }
     }
@@ -1913,15 +2034,10 @@ object QuranAudioPlayerManager {
                             generation = generation
                         )
                     } else {
-                        playWordFromReciterAyahSliceOrTts(
-                            context = context,
-                            wordKey = wordKey,
-                            surahNumber = surahNumber,
-                            ayahNumber = ayahNumber,
-                            wordIndex1Based = wordIndex1Based,
-                            totalWordsInAyah = totalWordsInAyah,
-                            wordText = wordText,
-                            generation = generation
+                        stopWordPronunciation()
+                        showNonBlockingToast(
+                            context,
+                            "نطق هذه الكلمة يتطلب إنترنت لهذا القارئ (أو اختر قارئاً يدعم توقيتات الكلمات أوفلاين)"
                         )
                     }
                 }
@@ -1930,19 +2046,11 @@ object QuranAudioPlayerManager {
 
             mp.prepareAsync()
         } catch (_: Exception) {
-            downloadScope.launch {
-                if (wordPlaybackGeneration.get() != generation) return@launch
-                playWordFromReciterAyahSliceOrTts(
-                    context = context,
-                    wordKey = wordKey,
-                    surahNumber = surahNumber,
-                    ayahNumber = ayahNumber,
-                    wordIndex1Based = wordIndex1Based,
-                    totalWordsInAyah = totalWordsInAyah,
-                    wordText = wordText,
-                    generation = generation
-                )
-            }
+            stopWordPronunciation()
+            showNonBlockingToast(
+                context,
+                "نطق هذه الكلمة يتطلب إنترنت لهذا القارئ (أو اختر قارئاً يدعم توقيتات الكلمات أوفلاين)"
+            )
         }
     }
 

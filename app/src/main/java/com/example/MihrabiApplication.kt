@@ -3,16 +3,10 @@ package com.example
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
-import com.example.data.OfflineQuranDatabase
 import com.example.data.local.AppDiagnosticLogger
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
 
 class MihrabiApplication : Application() {
 
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var startedActivities = 0
 
     override fun onCreate() {
@@ -46,9 +40,7 @@ class MihrabiApplication : Application() {
             override fun onActivityDestroyed(activity: Activity) {}
         })
 
-        // Pre-warm the unified 6,236-verse offline Quran database in the background
-        appScope.launch {
-            OfflineQuranDatabase.ensureLoaded(this@MihrabiApplication)
-        }
+        // Keep startup fast and memory usage lean: OfflineQuranDatabase is loaded lazily
+        // on Dispatchers.IO when the user opens the Mushaf, Search, Camera, or Reflections.
     }
 }
