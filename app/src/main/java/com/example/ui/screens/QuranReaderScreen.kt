@@ -570,6 +570,7 @@ fun QuranReaderScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
+                                modifier = Modifier.weight(1f),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
@@ -582,7 +583,7 @@ fun QuranReaderScreen(
                                         }
                                     },
                                     enabled = currentPage > 1,
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.size(34.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.NavigateNext,
@@ -594,23 +595,28 @@ fun QuranReaderScreen(
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier
+                                        .weight(1f)
                                         .clip(RoundedCornerShape(8.dp))
                                         .clickable { showSurahIndexDialog = true }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        .padding(horizontal = 4.dp, vertical = 2.dp)
                                 ) {
                                     Text(
                                         text = "سورة ${currentSurahInfo.nameArabic}",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = palette.accent,
-                                        fontSize = 15.sp
+                                        fontSize = 15.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
                                         text = "صفحة $currentPage من 604 • الجزء $currentJuz (حفظ تلقائي ✓)",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = palette.waqfMark,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
 
@@ -623,7 +629,7 @@ fun QuranReaderScreen(
                                         }
                                     },
                                     enabled = currentPage < 604,
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.size(34.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.NavigateBefore,
@@ -632,6 +638,8 @@ fun QuranReaderScreen(
                                     )
                                 }
                             }
+
+                            Spacer(modifier = Modifier.width(6.dp))
 
                             // Save Stop Bookmark Button (also logs reflection)
                             Button(
@@ -656,7 +664,7 @@ fun QuranReaderScreen(
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                 modifier = Modifier
-                                    .defaultMinSize(minHeight = 38.dp)
+                                    .defaultMinSize(minWidth = 84.dp, minHeight = 38.dp)
                                     .testTag("save_bookmark_button")
                             ) {
                                 Icon(
@@ -669,7 +677,8 @@ fun QuranReaderScreen(
                                     text = "حفظ الوقف",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }

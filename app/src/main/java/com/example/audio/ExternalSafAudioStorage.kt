@@ -219,7 +219,7 @@ object ExternalSafAudioStorage {
                         val name = cursor.getString(nameIdx) ?: continue
                         val docId = cursor.getString(idIdx) ?: continue
                         val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L
-                        if (size > MIN_VALID_AUDIO_BYTES) {
+                        if (size > 32L) {
                             map[name] = SafAudioDocEntry(docId, name, size)
                         }
                     }
@@ -231,11 +231,16 @@ object ExternalSafAudioStorage {
         return map
     }
 
-    fun hasValidExternalFile(context: Context, reciterId: String, fileName: String): Boolean {
+    fun hasValidExternalFile(
+        context: Context,
+        reciterId: String,
+        fileName: String,
+        minBytes: Long = MIN_VALID_AUDIO_BYTES
+    ): Boolean {
         val treeUri = getConfiguredTreeUri(context) ?: return false
         val index = ensureReciterFilesIndex(context, treeUri, reciterId)
         val entry = index[fileName] ?: return false
-        return entry.sizeBytes > MIN_VALID_AUDIO_BYTES
+        return entry.sizeBytes > minBytes
     }
 
     fun getExternalAudioUri(context: Context, reciterId: String, fileName: String): Uri? {
@@ -245,6 +250,15 @@ object ExternalSafAudioStorage {
         return DocumentsContract.buildDocumentUriUsingTree(treeUri, entry.documentId)
     }
 
+    fun readExternalTextFile(context: Context, reciterId: String, fileName: String): String? {
+        val uri = getExternalAudioUri(context, reciterId, fileName) ?: return null
+        return try {
+            context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun scanExternalStats(context: Context, reciterId: String, forceRefresh: Boolean = true): Triple<Int, Int, Long> {
         val treeUri = getConfiguredTreeUri(context) ?: return Triple(0, 0, 0L)
         val index = ensureReciterFilesIndex(context, treeUri, reciterId, forceRefresh = forceRefresh)
@@ -252,7 +266,7 @@ object ExternalSafAudioStorage {
         var ayahs = 0
         var bytes = 0L
         for ((name, entry) in index) {
-            if (entry.sizeBytes > MIN_VALID_AUDIO_BYTES) {
+            if (entry.sizeBytes > MIN_VALID_AUDIO_BYTES && name.endsWith(".mp3")) {
                 bytes += entry.sizeBytes
                 if (name.startsWith("surah_")) surahs++
                 else if (name.startsWith("ayah_")) ayahs++
@@ -265,14 +279,16 @@ object ExternalSafAudioStorage {
         context: Context,
         reciterId: String,
         fileName: String,
-        inputStream: InputStream
+        inputStream: InputStream,
+        mimeType: String = "audio/mpeg",
+        minBytes: Long = MIN_VALID_AUDIO_BYTES
     ): Boolean {
         val treeUri = getConfiguredTreeUri(context) ?: return false
         val reciterDocId = ensureReciterFolderDocId(context, treeUri, reciterId, createIfMissing = true) ?: return false
         val index = ensureReciterFilesIndex(context, treeUri, reciterId)
 
         val existingEntry = index[fileName]
-        if (existingEntry != null && existingEntry.sizeBytes > MIN_VALID_AUDIO_BYTES) {
+        if (existingEntry != null && existingEntry.sizeBytes > minBytes) {
             return true
         }
 
@@ -284,7 +300,7 @@ object ExternalSafAudioStorage {
                 DocumentsContract.createDocument(
                     context.contentResolver,
                     parentDocUri,
-                    "audio/mpeg",
+                    mimeType,
                     fileName
                 ) ?: return false
             }
@@ -300,7 +316,7 @@ object ExternalSafAudioStorage {
                 output.flush()
             } ?: return false
 
-            if (totalWritten > MIN_VALID_AUDIO_BYTES) {
+            if (totalWritten > minBytes) {
                 val docId = DocumentsContract.getDocumentId(targetDocUri)
                 index[fileName] = SafAudioDocEntry(docId, fileName, totalWritten)
                 true
