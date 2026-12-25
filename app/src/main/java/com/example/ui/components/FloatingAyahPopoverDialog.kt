@@ -10,12 +10,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdded
@@ -39,9 +42,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -157,12 +165,51 @@ fun FloatingAyahPopoverDialog(
                     }
                 }
 
-                // Vocalized Ayah Text Preview Box
+                // Vocalized Ayah Text Preview Box (scrollable for long ayahs, full text, zero clipping)
+                val ayahScrollState = rememberScrollState()
+                LaunchedEffect(headerTitle, headerSubtitle) {
+                    ayahScrollState.scrollTo(0)
+                }
+                val scrollbarTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                val scrollbarThumbColor = GoldAccent.copy(alpha = 0.72f)
+
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = SecondaryButtonContainer,
                     border = BorderStroke(1.dp, GoldBorder),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 72.dp, max = 220.dp)
+                        .drawWithContent {
+                            drawContent()
+                            val maxScroll = ayahScrollState.maxValue
+                            if (maxScroll > 0) {
+                                val trackPaddingV = 8.dp.toPx()
+                                val barWidth = 3.5.dp.toPx()
+                                val barX = 4.dp.toPx()
+                                val trackHeight = (size.height - trackPaddingV * 2f).coerceAtLeast(0f)
+                                if (trackHeight > 0f) {
+                                    val visibleFraction = (trackHeight / (trackHeight + maxScroll)).coerceIn(0.16f, 0.92f)
+                                    val thumbHeight = (trackHeight * visibleFraction).coerceAtLeast(24.dp.toPx())
+                                    val scrollFraction = (ayahScrollState.value.toFloat() / maxScroll.toFloat()).coerceIn(0f, 1f)
+                                    val thumbY = trackPaddingV + (trackHeight - thumbHeight) * scrollFraction
+                                    val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
+
+                                    drawRoundRect(
+                                        color = scrollbarTrackColor,
+                                        topLeft = Offset(barX, trackPaddingV),
+                                        size = Size(barWidth, trackHeight),
+                                        cornerRadius = radius
+                                    )
+                                    drawRoundRect(
+                                        color = scrollbarThumbColor,
+                                        topLeft = Offset(barX, thumbY),
+                                        size = Size(barWidth, thumbHeight),
+                                        cornerRadius = radius
+                                    )
+                                }
+                            }
+                        }
                 ) {
                     Text(
                         text = ayahAnnotatedText,
@@ -173,11 +220,10 @@ fun FloatingAyahPopoverDialog(
                         lineHeight = 35.sp,
                         color = DeepCharcoal,
                         textAlign = TextAlign.Center,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .verticalScroll(ayahScrollState)
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
                     )
                 }
 
