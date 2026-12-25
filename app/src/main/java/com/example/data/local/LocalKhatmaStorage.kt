@@ -146,19 +146,18 @@ class LocalKhatmaStorage private constructor(context: Context) {
                     isCompleted = newlyCompleted,
                     completedKhatmahsCount = nextCompletedCount
                 )
-            } else {
-                // Browsing backward or same page: auto-save lastReadPage only, NEVER regress Khatmah progress
-                val keptRub = QuranDataHelper.pageToRub(prevKhatmahPage)
-                val keptPct = (prevKhatmahPage.toDouble() / QuranDataHelper.TOTAL_PAGES.toDouble()) * 100.0
+            } else if (clampedPage == prevKhatmahPage && safeAyah > existing.khatmahProgressAyah) {
+                // Same page, advancing to a later ayah: update Khatmah ayah marker forward
                 existing.copy(
                     currentSurah = safeSurah,
                     currentAyah = safeAyah,
                     currentPage = clampedPage,
-                    khatmahProgressPage = prevKhatmahPage,
-                    completedRubCount = keptRub,
-                    progressPercentage = keptPct,
-                    isCompleted = false
+                    khatmahProgressSurah = safeSurah,
+                    khatmahProgressAyah = safeAyah
                 )
+            } else {
+                // Browsing backward or earlier ayah: NEVER regress Khatmah or stop-point
+                existing
             }
         }
 
@@ -715,16 +714,20 @@ class LocalKhatmaStorage private constructor(context: Context) {
             saveTracks(currentTracks)
         }
 
-        syncTrackToQuranReaderPrefs(trackId, surah, safeAyah, clampedPage)
+        val authSurah = updatedTrack?.authoritativeSurah ?: surah
+        val authAyah = updatedTrack?.authoritativeAyah ?: safeAyah
+        val authPage = updatedTrack?.authoritativePage ?: clampedPage
+
+        syncTrackToQuranReaderPrefs(trackId, authSurah, authAyah, authPage)
 
         val currentUser = _guestUserFlow.value
         val effectiveRub = updatedTrack?.completedRubCount ?: currentUser.completedRubCount
         val effectivePct = updatedTrack?.progressPercentage ?: currentUser.progressPercentage
         saveGuestUser(
             currentUser.copy(
-                currentSurah = surah,
-                currentAyah = safeAyah,
-                currentPage = clampedPage,
+                currentSurah = authSurah,
+                currentAyah = authAyah,
+                currentPage = authPage,
                 completedRubCount = effectiveRub,
                 progressPercentage = effectivePct
             )

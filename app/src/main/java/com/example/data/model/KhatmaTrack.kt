@@ -17,4 +17,23 @@ data class KhatmaTrack(
     val khatmahProgressSurah: String = currentSurah,
     val khatmahProgressAyah: Int = currentAyah,
     val completedKhatmahsCount: Int = 0
-)
+) {
+    val authoritativePage: Int
+        get() = when {
+            isFixedSurahWerd -> fixedSurahStartPage.coerceIn(1, 604)
+            isCompleted -> 604
+            else -> khatmahProgressPage.coerceIn(1, 604)
+        }
+
+    val authoritativeSurah: String
+        get() = when {
+            isFixedSurahWerd -> fixedSurahName.ifBlank { currentSurah.ifBlank { "الفاتحة" } }
+            else -> khatmahProgressSurah.ifBlank { currentSurah.ifBlank { "الفاتحة" } }
+        }
+
+    val authoritativeAyah: Int
+        get() = when {
+            isFixedSurahWerd -> 1
+            else -> khatmahProgressAyah.coerceAtLeast(1)
+        }
+}

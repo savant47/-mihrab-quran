@@ -192,14 +192,14 @@ fun MainDashboardScreen(
     var selectedBottomTab by remember { mutableIntStateOf(0) } // 0: الورد, 1: المصحف, 2: مواقيت الصلاة والقبلة, 3: السجل
     val dashboardScope = rememberCoroutineScope()
     val quranPrefs = remember { context.getSharedPreferences("quran_reader_prefs", Context.MODE_PRIVATE) }
-    var quranTargetPage by remember { mutableIntStateOf(activeTrack.currentPage) }
+    var quranTargetPage by remember { mutableIntStateOf(activeTrack.authoritativePage) }
     var historyJumpTargetPage by remember { mutableStateOf<Int?>(null) }
     var historyJumpFocusKey by remember { mutableStateOf<String?>(null) }
     var historyJumpNonce by remember { mutableIntStateOf(0) }
 
-    var lastReadPage by remember(activeTrack) { mutableIntStateOf(activeTrack.currentPage) }
-    var lastReadSurah by remember(activeTrack) { mutableStateOf(activeTrack.currentSurah) }
-    var lastReadAyah by remember(activeTrack) { mutableIntStateOf(activeTrack.currentAyah) }
+    var lastReadPage by remember(activeTrack) { mutableIntStateOf(activeTrack.authoritativePage) }
+    var lastReadSurah by remember(activeTrack) { mutableStateOf(activeTrack.authoritativeSurah) }
+    var lastReadAyah by remember(activeTrack) { mutableIntStateOf(activeTrack.authoritativeAyah) }
 
     LaunchedEffect(Unit) {
         val startupMsg = withContext(Dispatchers.IO) {
@@ -222,31 +222,30 @@ fun MainDashboardScreen(
         AppDiagnosticLogger.logNav(tabName)
     }
 
-    LaunchedEffect(selectedBottomTab, activeTrack.trackId, activeTrack.currentPage, activeTrack.currentSurah, activeTrack.currentAyah) {
+    LaunchedEffect(
+        selectedBottomTab,
+        activeTrack.trackId,
+        activeTrack.khatmahProgressPage,
+        activeTrack.khatmahProgressSurah,
+        activeTrack.khatmahProgressAyah,
+        activeTrack.isCompleted,
+        activeTrack.isFixedSurahWerd
+    ) {
         if (selectedBottomTab != 1) {
             historyJumpTargetPage = null
             historyJumpFocusKey = null
         }
-        if (activeTrack.isFixedSurahWerd) {
-            val fixedPage = activeTrack.fixedSurahStartPage.coerceIn(1, 604)
-            val fixedSurah = activeTrack.fixedSurahName.ifBlank { activeTrack.currentSurah }
-            lastReadPage = fixedPage
-            lastReadSurah = fixedSurah
-            lastReadAyah = 1
-            if (historyJumpTargetPage == null) {
-                quranTargetPage = fixedPage
-            }
-        } else {
+        val authoritativePage = activeTrack.authoritativePage
+        val authoritativeSurah = activeTrack.authoritativeSurah
+        val authoritativeAyah = activeTrack.authoritativeAyah
+        lastReadPage = authoritativePage
+        lastReadSurah = authoritativeSurah
+        lastReadAyah = authoritativeAyah
+        if (historyJumpTargetPage == null) {
+            quranTargetPage = authoritativePage
+        }
+        if (!activeTrack.isFixedSurahWerd) {
             val tId = activeTrack.trackId
-            val authoritativePage = activeTrack.currentPage.coerceIn(1, 604)
-            val authoritativeSurah = activeTrack.currentSurah.ifBlank { "الفاتحة" }
-            val authoritativeAyah = activeTrack.currentAyah.coerceAtLeast(1)
-            lastReadPage = authoritativePage
-            lastReadSurah = authoritativeSurah
-            lastReadAyah = authoritativeAyah
-            if (historyJumpTargetPage == null) {
-                quranTargetPage = authoritativePage
-            }
             withContext(Dispatchers.IO) {
                 localStorage.syncTrackToQuranReaderPrefs(
                     trackId = tId,
@@ -530,16 +529,11 @@ fun MainDashboardScreen(
                                 key = { it.trackId }
                             ) { track ->
                                 val isSelected = track.trackId == activeTrack.trackId
-                                val targetStartPage = if (track.isFixedSurahWerd) {
-                                    track.fixedSurahStartPage.coerceIn(1, 604)
-                                } else {
-                                    track.currentPage.coerceIn(1, 604)
-                                }
+                                val targetStartPage = track.authoritativePage
                                 val targetSurahLabel = when {
-                                    track.isFixedSurahWerd -> "سورة ${track.fixedSurahName.ifBlank { track.currentSurah }} • ص $targetStartPage"
-                                    track.isCompleted -> "مكتملة 100% • تصفح ص ${track.currentPage}"
-                                    track.currentPage != track.khatmahProgressPage -> "الختمة ص ${track.khatmahProgressPage} • تصفح ص ${track.currentPage}"
-                                    else -> "ص ${track.currentPage} • ${track.currentSurah}"
+                                    track.isFixedSurahWerd -> "سورة ${track.authoritativeSurah} • ص $targetStartPage"
+                                    track.isCompleted -> "مكتملة 100% • ص $targetStartPage"
+                                    else -> "ص $targetStartPage • ${track.authoritativeSurah}"
                                 }
 
                                 Card(
@@ -602,14 +596,14 @@ fun MainDashboardScreen(
                                                     onSelectTrack(track.trackId)
                                                     quranTargetPage = targetStartPage
                                                     lastReadPage = targetStartPage
-                                                    lastReadSurah = track.currentSurah
-                                                    lastReadAyah = track.currentAyah
+                                                    lastReadSurah = track.authoritativeSurah
+                                                    lastReadAyah = track.authoritativeAyah
                                                     if (!track.isFixedSurahWerd) {
                                                         dashboardScope.launch(Dispatchers.IO) {
                                                             localStorage.syncTrackToQuranReaderPrefs(
                                                                 trackId = track.trackId,
-                                                                surah = track.currentSurah,
-                                                                ayah = track.currentAyah,
+                                                                surah = track.authoritativeSurah,
+                                                                ayah = track.authoritativeAyah,
                                                                 page = targetStartPage
                                                             )
                                                         }
@@ -767,42 +761,20 @@ fun MainDashboardScreen(
                                         color = EmeraldGreen,
                                         textAlign = TextAlign.Center
                                     )
-                                    if (!activeTrack.isFixedSurahWerd && (activeTrack.completedKhatmahsCount > 0 || activeTrack.currentPage != displayKhatmahPage)) {
+                                    if (!activeTrack.isFixedSurahWerd && activeTrack.completedKhatmahsCount > 0) {
                                         Spacer(modifier = Modifier.height(6.dp))
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = GoldAccent.copy(alpha = 0.16f),
+                                            border = BorderStroke(0.6.dp, GoldAccent)
                                         ) {
-                                            if (activeTrack.completedKhatmahsCount > 0) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    color = GoldAccent.copy(alpha = 0.16f),
-                                                    border = BorderStroke(0.6.dp, GoldAccent)
-                                                ) {
-                                                    Text(
-                                                        text = "الختمات المكتملة: ${activeTrack.completedKhatmahsCount}",
-                                                        fontSize = 10.5.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = Color(0xFF7A5900),
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                                    )
-                                                }
-                                            }
-                                            if (activeTrack.currentPage != displayKhatmahPage) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    color = EmeraldGreen.copy(alpha = 0.10f),
-                                                    border = BorderStroke(0.6.dp, EmeraldGreen.copy(alpha = 0.4f))
-                                                ) {
-                                                    Text(
-                                                        text = "موضع الختمة: ص $displayKhatmahPage • تصفح: ص ${activeTrack.currentPage}",
-                                                        fontSize = 10.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = EmeraldGreen,
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                                    )
-                                                }
-                                            }
+                                            Text(
+                                                text = "الختمات المكتملة: ${activeTrack.completedKhatmahsCount}",
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFF7A5900),
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            )
                                         }
                                     }
 
@@ -1033,19 +1005,21 @@ fun MainDashboardScreen(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        // Primary Button 1: متابعة القراءة (Includes Page + Surah + Ayah without separate card)
+                                        // Primary Button 1: متابعة القراءة (Always points to authoritative Khatmah position)
                                         Button(
                                             onClick = {
-                                                val target = activeTrack.currentPage.coerceIn(1, 604)
+                                                val target = activeTrack.authoritativePage
+                                                val targetSurah = activeTrack.authoritativeSurah
+                                                val targetAyah = activeTrack.authoritativeAyah
                                                 quranTargetPage = target
                                                 lastReadPage = target
-                                                lastReadSurah = activeTrack.currentSurah
-                                                lastReadAyah = activeTrack.currentAyah
+                                                lastReadSurah = targetSurah
+                                                lastReadAyah = targetAyah
                                                 dashboardScope.launch(Dispatchers.IO) {
                                                     localStorage.syncTrackToQuranReaderPrefs(
                                                         trackId = activeTrack.trackId,
-                                                        surah = activeTrack.currentSurah,
-                                                        ayah = activeTrack.currentAyah,
+                                                        surah = targetSurah,
+                                                        ayah = targetAyah,
                                                         page = target
                                                     )
                                                 }
@@ -1069,7 +1043,7 @@ fun MainDashboardScreen(
                                             )
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text(
-                                                text = "متابعة القراءة (ص ${activeTrack.currentPage} • ${activeTrack.currentSurah} • آية ${activeTrack.currentAyah})",
+                                                text = "متابعة القراءة (ص ${activeTrack.authoritativePage} • ${activeTrack.authoritativeSurah} • آية ${activeTrack.authoritativeAyah})",
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 13.sp,
                                                 color = Color.White,
@@ -1209,11 +1183,7 @@ fun MainDashboardScreen(
 
                 1 -> {
                     // Embedded Offline Mus-haf Reader Tab (with Full-Screen Toggle & Auto-Save on Exit)
-                    val effectiveInitialPage = (historyJumpTargetPage ?: if (activeTrack.isFixedSurahWerd) {
-                        activeTrack.fixedSurahStartPage
-                    } else {
-                        activeTrack.currentPage
-                    }).coerceIn(1, 604)
+                    val effectiveInitialPage = (historyJumpTargetPage ?: activeTrack.authoritativePage).coerceIn(1, 604)
                     QuranReaderScreen(
                         activeTrackId = activeTrack.trackId,
                         activeTrackName = activeTrack.trackName,
@@ -1227,10 +1197,16 @@ fun MainDashboardScreen(
                         onToggleFullScreen = { full -> isMushafFullScreen = full },
                         onAutoSaveStopBookmark = { surah, ayah, page ->
                             if (!activeTrack.isFixedSurahWerd) {
-                                quranTargetPage = page
-                                lastReadPage = page
-                                lastReadSurah = surah
-                                lastReadAyah = ayah
+                                val isForward = !activeTrack.isCompleted && (
+                                    page > activeTrack.khatmahProgressPage ||
+                                        (page == activeTrack.khatmahProgressPage && ayah > activeTrack.khatmahProgressAyah)
+                                )
+                                if (isForward) {
+                                    quranTargetPage = page
+                                    lastReadPage = page
+                                    lastReadSurah = surah
+                                    lastReadAyah = ayah
+                                }
                                 onAutoSaveStopPoint(surah, ayah, page)
                             }
                         },
@@ -1247,10 +1223,16 @@ fun MainDashboardScreen(
                             val baseKhatmahPage = if (activeTrack.isCompleted) 604 else activeTrack.khatmahProgressPage
                             onLogProgress(surah, ayah, page, (page - baseKhatmahPage).coerceAtLeast(1))
                             if (!activeTrack.isFixedSurahWerd) {
-                                quranTargetPage = page
-                                lastReadPage = page
-                                lastReadSurah = surah
-                                lastReadAyah = ayah
+                                val isForward = !activeTrack.isCompleted && (
+                                    page > activeTrack.khatmahProgressPage ||
+                                        (page == activeTrack.khatmahProgressPage && ayah >= activeTrack.khatmahProgressAyah)
+                                )
+                                if (isForward) {
+                                    quranTargetPage = page
+                                    lastReadPage = page
+                                    lastReadSurah = surah
+                                    lastReadAyah = ayah
+                                }
                             }
                         }
                     )
@@ -1353,15 +1335,15 @@ fun MainDashboardScreen(
         BackupRestoreDialog(
             tracksCount = tracks.size,
             logsCount = readingLogs.size,
-            currentSurah = activeTrack.currentSurah,
-            currentPage = activeTrack.currentPage,
+            currentSurah = activeTrack.authoritativeSurah,
+            currentPage = activeTrack.authoritativePage,
             onDismiss = { showBackupDialog = false },
             onRestoredSuccess = {
                 val refreshedTrack = localStorage.tracksFlow.value.firstOrNull() ?: activeTrack
-                lastReadPage = refreshedTrack.currentPage
-                lastReadSurah = refreshedTrack.currentSurah
-                lastReadAyah = refreshedTrack.currentAyah
-                quranTargetPage = refreshedTrack.currentPage
+                lastReadPage = refreshedTrack.authoritativePage
+                lastReadSurah = refreshedTrack.authoritativeSurah
+                lastReadAyah = refreshedTrack.authoritativeAyah
+                quranTargetPage = refreshedTrack.authoritativePage
             }
         )
     }
@@ -1398,9 +1380,9 @@ fun MainDashboardScreen(
 
     if (showInputDialog) {
         StopPointInputDialog(
-            currentSurah = activeTrack.currentSurah,
-            currentAyah = activeTrack.currentAyah,
-            currentPage = activeTrack.currentPage,
+            currentSurah = activeTrack.authoritativeSurah,
+            currentAyah = activeTrack.authoritativeAyah,
+            currentPage = activeTrack.authoritativePage,
             autoLaunchCamera = autoTriggerCameraInDialog,
             onDismiss = {
                 showInputDialog = false
@@ -1409,16 +1391,22 @@ fun MainDashboardScreen(
             onSubmit = { surah, ayah, page, pagesRead ->
                 val clampedPage = page.coerceIn(1, 604)
                 val safeAyah = ayah.coerceAtLeast(1)
-                quranTargetPage = clampedPage
-                lastReadPage = clampedPage
-                lastReadSurah = surah
-                lastReadAyah = safeAyah
-                localStorage.syncTrackToQuranReaderPrefs(
-                    trackId = activeTrack.trackId,
-                    surah = surah,
-                    ayah = safeAyah,
-                    page = clampedPage
+                val isForward = !activeTrack.isFixedSurahWerd && !activeTrack.isCompleted && (
+                    clampedPage > activeTrack.khatmahProgressPage ||
+                        (clampedPage == activeTrack.khatmahProgressPage && safeAyah >= activeTrack.khatmahProgressAyah)
                 )
+                if (isForward) {
+                    quranTargetPage = clampedPage
+                    lastReadPage = clampedPage
+                    lastReadSurah = surah
+                    lastReadAyah = safeAyah
+                    localStorage.syncTrackToQuranReaderPrefs(
+                        trackId = activeTrack.trackId,
+                        surah = surah,
+                        ayah = safeAyah,
+                        page = clampedPage
+                    )
+                }
                 onLogProgress(surah, safeAyah, clampedPage, pagesRead)
                 showInputDialog = false
                 autoTriggerCameraInDialog = false

@@ -402,8 +402,14 @@ fun QuranReaderScreen(
         currentPageVerses.firstOrNull()?.juz ?: (((currentPage - 1) / 20) + 1).coerceIn(1, 30)
     }
 
-    // Helper that silently saves the current reading stop-point automatically off the main thread
-    fun persistAutoStopPoint(surahName: String, ayahNumber: Int, pageNumber: Int) {
+    // Helper that silently saves the current reading stop-point automatically off the main thread.
+    // Never regresses Khatmah/stop-point backward unless forceManualOverride == true.
+    fun persistAutoStopPoint(
+        surahName: String,
+        ayahNumber: Int,
+        pageNumber: Int,
+        forceManualOverride: Boolean = false
+    ) {
         if (isFixedSurahWerd) {
             val lockedStartPage = initialPage.coerceIn(1, 604)
             bookmarkedPage = lockedStartPage
@@ -413,6 +419,14 @@ fun QuranReaderScreen(
                     .putInt("last_read_page_$activeTrackId", lockedStartPage)
                     .apply()
             }
+            return
+        }
+        val isForward = !isKhatmahCompleted && (
+            pageNumber > khatmahProgressPage ||
+                (pageNumber == khatmahProgressPage && ayahNumber > bookmarkedAyah)
+        )
+        if (!forceManualOverride && !isForward) {
+            // Browsing backward or viewing an older history page: never overwrite stop-point
             return
         }
         bookmarkedSurah = surahName
@@ -430,7 +444,9 @@ fun QuranReaderScreen(
                 .putInt("last_read_ayah", ayahNumber)
                 .apply()
         }
-        onAutoSaveStopBookmark(surahName, ayahNumber, pageNumber)
+        if (!forceManualOverride) {
+            onAutoSaveStopBookmark(surahName, ayahNumber, pageNumber)
+        }
     }
 
     // Automatically save stop-point and log page performance once pager settles (never mid-swipe)
@@ -1230,7 +1246,7 @@ fun QuranReaderScreen(
                 } else if (isKhatmahCompleted || p < khatmahProgressPage) {
                     pendingManualKhatmahTarget = Triple(s, a, p)
                 } else {
-                    persistAutoStopPoint(s, a, p)
+                    persistAutoStopPoint(s, a, p, forceManualOverride = true)
                     onSaveStopBookmark(s, a, p)
                     onSetKhatmahMarker(s, a, p)
                     Toast.makeText(
@@ -1639,7 +1655,7 @@ fun QuranReaderScreen(
                 if (isKhatmahCompleted || currentPage < khatmahProgressPage) {
                     pendingManualKhatmahTarget = Triple(s, a, currentPage)
                 } else {
-                    persistAutoStopPoint(s, a, currentPage)
+                    persistAutoStopPoint(s, a, currentPage, forceManualOverride = true)
                     onSetKhatmahMarker(s, a, currentPage)
                     Toast.makeText(
                         context,
@@ -1675,7 +1691,7 @@ fun QuranReaderScreen(
                 Button(
                     onClick = {
                         pendingManualKhatmahTarget = null
-                        persistAutoStopPoint(targetSurah, targetAyah, targetPage)
+                        persistAutoStopPoint(targetSurah, targetAyah, targetPage, forceManualOverride = true)
                         onSetKhatmahMarker(targetSurah, targetAyah, targetPage)
                         Toast.makeText(
                             context,
