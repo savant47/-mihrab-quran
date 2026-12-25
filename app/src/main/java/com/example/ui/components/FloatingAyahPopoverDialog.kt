@@ -27,7 +27,6 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -247,7 +246,7 @@ fun FloatingAyahPopoverDialog(
 
                     PopoverSecondaryOrActiveButton(
                         text = if (isMemorized) "محفوظة ✓" else "حفظ للمراجعة",
-                        icon = if (isMemorized) Icons.Default.Star else Icons.Default.StarBorder,
+                        icon = Icons.Default.Star,
                         isActive = isMemorized,
                         onClick = onToggleMemorized,
                         modifier = Modifier
