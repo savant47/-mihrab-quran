@@ -793,6 +793,21 @@ fun ComprehensiveSettingsAndGuideTab(
             UpdateAndAudioStorageSettingsContent()
         }
 
+        // 4C. CARD 2C: Screen-Unlock Floating Khatma Ayah & Permissions Wizard
+        SettingsExpandableSectionCard(
+            title = "🪟 ورد فتح الشاشة (النافذة العائمة)",
+            subtitle = "عرض آية الختمة الرئيسية عند فتح الهاتف • ضبط الفاصل الزمني وإدارة الصلاحيات",
+            icon = Icons.Default.Security,
+            badgeText = "ورد والصلاحيات",
+            isExpanded = expandedSection == "unlock_ayah_overlay",
+            onToggle = {
+                expandedSection = if (expandedSection == "unlock_ayah_overlay") null else "unlock_ayah_overlay"
+            },
+            testTag = "settings_card_unlock_ayah"
+        ) {
+            com.example.unlock.UnlockAyahSettingsSection()
+        }
+
         // 5. CARD 3: Adhan & Prayer Times Settings (إعدادات الأذان ومواقيت الصلاة)
         SettingsExpandableSectionCard(
             title = "🕌 إعدادات الأذان ومواقيت الصلاة والموقع",

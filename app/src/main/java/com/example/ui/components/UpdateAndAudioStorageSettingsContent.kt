@@ -319,13 +319,16 @@ fun UpdateAndAudioStorageSettingsContent() {
                                     fontSize = 13.sp,
                                     color = EmeraldGreen
                                 )
-                                if (state.release.releaseNotes.isNotBlank()) {
+                                val formattedNotes = remember(state.release.releaseNotes) {
+                                    com.example.update.ReleaseNotesFormatter.formatAsDisplayText(state.release.releaseNotes)
+                                }
+                                if (formattedNotes.isNotBlank()) {
                                     Text(
-                                        text = state.release.releaseNotes,
+                                        text = formattedNotes,
                                         fontSize = 11.sp,
                                         lineHeight = 16.sp,
                                         color = Color(0xFF1A110B).copy(alpha = 0.8f),
-                                        maxLines = 4,
+                                        maxLines = 8,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }

@@ -7,6 +7,11 @@ import com.example.data.local.AppDiagnosticLogger
 
 class MihrabiApplication : Application() {
 
+    companion object {
+        @Volatile
+        var isAppInForeground: Boolean = false
+    }
+
     private var startedActivities = 0
 
     override fun onCreate() {
@@ -19,6 +24,7 @@ class MihrabiApplication : Application() {
 
             override fun onActivityStarted(activity: Activity) {
                 if (startedActivities == 0) {
+                    isAppInForeground = true
                     AppDiagnosticLogger.logLifecycle("الواجهة في المقدمة (Foreground)")
                     AppDiagnosticLogger.startJankMonitor()
                 }
@@ -31,6 +37,7 @@ class MihrabiApplication : Application() {
             override fun onActivityStopped(activity: Activity) {
                 startedActivities = (startedActivities - 1).coerceAtLeast(0)
                 if (startedActivities == 0) {
+                    isAppInForeground = false
                     AppDiagnosticLogger.stopJankMonitor()
                     AppDiagnosticLogger.logLifecycle("الواجهة في الخلفية (Background)")
                 }

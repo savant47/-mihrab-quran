@@ -141,15 +141,28 @@ jobs:
           }
           EOF
 
+      - name: Compose Release Notes Body
+        id: release_notes
+        run: |
+          {
+            echo "body<<EOF"
+            if [ -f RELEASE_NOTES.md ] && [ -s RELEASE_NOTES.md ]; then
+              echo "### ✨ الجديد في هذا الإصدار"
+              cat RELEASE_NOTES.md
+              echo ""
+            fi
+            echo "### 🕌 إصدار رسمي لتطبيق محرابي (Release APK) - الإصدار \`v${{ steps.version.outputs.version_name }}\`"
+            echo "- **نوع النسخة:** نسخة Release موقعة وجاهزة للتثبيت والتحديث المباشر (\`assembleRelease\`)."
+            echo "- **التحميل المباشر:** قم بتحميل ملف \`Mihrabi-latest.apk\` أو \`Mihrabi-release-v${{ steps.version.outputs.version_name }}.apk\` من قسم **Assets** أدناه."
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Publish Signed Release APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.version.outputs.version_name }}
           name: "إصدار تطبيق محرابي (Release) v${{ steps.version.outputs.version_name }}"
-          body: |
-            ### 🕌 إصدار رسمي لتطبيق محرابي (Release APK) - الإصدار `v${{ steps.version.outputs.version_name }}`
-            - **نوع النسخة:** نسخة Release موقعة وجاهزة للتثبيت والتحديث المباشر (`assembleRelease`).
-            - **التحميل المباشر:** قم بتحميل ملف `Mihrabi-latest.apk` أو `Mihrabi-release-v${{ steps.version.outputs.version_name }}.apk` من قسم **Assets** أدناه.
+          body: ${{ steps.release_notes.outputs.body }}
           draft: false
           prerelease: false
           make_latest: "true"

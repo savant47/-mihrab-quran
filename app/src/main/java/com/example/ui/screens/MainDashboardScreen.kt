@@ -179,7 +179,9 @@ fun MainDashboardScreen(
     onSetKhatmahMarker: (surah: String, ayah: Int, page: Int) -> Unit = { _, _, _ -> },
     onLogProgress: (surah: String, ayah: Int, page: Int, pagesReadToday: Int) -> Unit,
     onStartNextKhatma: () -> Unit,
-    onDismissCompletionDialog: () -> Unit
+    onDismissCompletionDialog: () -> Unit,
+    externalOpenRequest: com.example.MushafOpenRequest? = null,
+    onConsumeExternalOpenRequest: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val localStorage = remember { LocalKhatmaStorage.getInstance(context) }
@@ -196,6 +198,15 @@ fun MainDashboardScreen(
     var historyJumpTargetPage by remember { mutableStateOf<Int?>(null) }
     var historyJumpFocusKey by remember { mutableStateOf<String?>(null) }
     var historyJumpNonce by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(externalOpenRequest?.nonce) {
+        val req = externalOpenRequest ?: return@LaunchedEffect
+        historyJumpTargetPage = req.pageNumber.coerceIn(1, 604)
+        historyJumpFocusKey = "${req.surahNumber}:${req.ayahNumber}"
+        historyJumpNonce++
+        selectedBottomTab = 1
+        onConsumeExternalOpenRequest()
+    }
 
     var lastReadPage by remember(activeTrack) { mutableIntStateOf(activeTrack.authoritativePage) }
     var lastReadSurah by remember(activeTrack) { mutableStateOf(activeTrack.authoritativeSurah) }
@@ -1168,6 +1179,11 @@ fun MainDashboardScreen(
                                 }
                             }
                         }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        // Islamic Messages & Friday WhatsApp Statuses Card (between Al-Wird and Hisn Al-Muslim)
+                        com.example.messages.IslamicMessagesHomeCard()
 
                         Spacer(modifier = Modifier.height(16.dp))
 

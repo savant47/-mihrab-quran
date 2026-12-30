@@ -1,0 +1,114 @@
+package com.example.unlock
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class UnlockKhatmaCardResolverTest {
+
+    private fun makeSurah(number: Int, nameAr: String, count: Int, startPage: Int = 1): ResolverSurah {
+        val verses = (1..count).map { ayah ->
+            ResolverVerse(
+                surahNumber = number,
+                surahNameAr = nameAr,
+                ayahNumber = ayah,
+                textAr = "آية $ayah من $nameAr",
+                page = startPage
+            )
+        }
+        return ResolverSurah(
+            number = number,
+            nameAr = nameAr,
+            versesCount = count,
+            verses = verses
+        )
+    }
+
+    @Test
+    fun shortSurahsInJuz30AndFatiha_displayFullSurah() {
+        val surahs = listOf(
+            makeSurah(1, "الفاتحة", 7, 1),
+            makeSurah(103, "العصر", 3, 601),
+            makeSurah(108, "الكوثر", 3, 602),
+            makeSurah(110, "النصر", 3, 603),
+            makeSurah(112, "الإخلاص", 4, 604),
+            makeSurah(113, "الفلق", 5, 604),
+            makeSurah(114, "الناس", 6, 604)
+        )
+
+        for (surah in surahs) {
+            val card = UnlockKhatmaCardResolver.resolveCard(surahs, surah.number, 1)
+            assertTrue("Expected full short surah for ${surah.nameAr}", card.isFullShortSurah)
+            assertEquals(1, card.startAyahNumber)
+            assertEquals(surah.versesCount, card.endAyahNumber)
+            assertFalse(card.isKhatmaCompleted)
+        }
+    }
+
+    @Test
+    fun longerSurahs_displaySingleAyahAndAdvanceByOne() {
+        val surahs = listOf(
+            makeSurah(2, "البقرة", 286, 2),
+            makeSurah(36, "يس", 83, 440),
+            makeSurah(78, "النبأ", 40, 582)
+        )
+
+        for (surah in surahs) {
+            val card = UnlockKhatmaCardResolver.resolveCard(surahs, surah.number, 1)
+            assertFalse("Expected single ayah for ${surah.nameAr}", card.isFullShortSurah)
+            assertEquals(1, card.startAyahNumber)
+            assertEquals(1, card.endAyahNumber)
+
+            val next = UnlockKhatmaCardResolver.resolveNextCard(surahs, card)
+            assertEquals(surah.number, next.surahNumber)
+            assertEquals(2, next.startAyahNumber)
+            assertEquals(2, next.endAyahNumber)
+        }
+    }
+
+    @Test
+    fun surahBoundaryRolloverAndInlineNextArrow() {
+        val surahs = listOf(
+            makeSurah(111, "المسد", 5, 603),
+            makeSurah(112, "الإخلاص", 4, 604),
+            makeSurah(113, "الفلق", 5, 604)
+        )
+
+        val masadCard = UnlockKhatmaCardResolver.resolveCard(surahs, 111, 1)
+        assertTrue(masadCard.isFullShortSurah)
+        assertEquals(5, masadCard.endAyahNumber)
+
+        val ikhlasCard = UnlockKhatmaCardResolver.resolveNextCard(surahs, masadCard)
+        assertEquals(112, ikhlasCard.surahNumber)
+        assertTrue(ikhlasCard.isFullShortSurah)
+        assertEquals(1, ikhlasCard.startAyahNumber)
+        assertEquals(4, ikhlasCard.endAyahNumber)
+
+        val falaqCard = UnlockKhatmaCardResolver.resolveNextCard(surahs, ikhlasCard)
+        assertEquals(113, falaqCard.surahNumber)
+        assertEquals(5, falaqCard.endAyahNumber)
+
+        val completed = UnlockKhatmaCardResolver.resolveNextCard(surahs, falaqCard)
+        assertTrue(completed.isKhatmaCompleted)
+    }
+
+    @Test
+    fun cooldownThrottlingRespectsDefaultAndCustomDurations() {
+        val base = 1_000_000_000L
+        val thirtyMinMs = 30L * 60_000L
+        val oneHourMs = 60L * 60_000L
+        val threeHoursMs = 180L * 60_000L
+        val sixHoursMs = 360L * 60_000L
+        val twelveHoursMs = 720L * 60_000L
+
+        assertFalse(UnlockKhatmaCardResolver.shouldTriggerUnlockOverlay(base + 29L * 60_000L, base, thirtyMinMs))
+        assertTrue(UnlockKhatmaCardResolver.shouldTriggerUnlockOverlay(base + thirtyMinMs, base, thirtyMinMs))
+        assertFalse(UnlockKhatmaCardResolver.shouldTriggerUnlockOverlay(base + 59L * 60_000L, base, oneHourMs))
+        assertTrue(UnlockKhatmaCardResolver.shouldTriggerUnlockOverlay(base + oneHourMs, base, oneHourMs))
+        assertTrue(UnlockKhatmaCardResolver.shouldTriggerUnlockOverlay(base + threeHoursMs, base, threeHoursMs))
+        assertTrue(UnlockKhatmaCardResolver.shouldTriggerUnlockOverlay(base + sixHoursMs, base, sixHoursMs))
+        assertTrue(UnlockKhatmaCardResolver.shouldTriggerUnlockOverlay(base + twelveHoursMs, base, twelveHoursMs))
+        assertTrue(UnlockKhatmaCardResolver.shouldTriggerUnlockOverlay(base + 1_000L, base, 0L))
+    }
+}
