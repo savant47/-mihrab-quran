@@ -86,6 +86,11 @@ class MainActivity : ComponentActivity() {
         consumeMushafOpenIntent(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        khatmaViewModel.reloadKhatmaStateFromDisk()
+    }
+
     private fun consumeMushafOpenIntent(intent: Intent?) {
         if (intent == null) return
         val surah = intent.getIntExtra(UnlockAyahOverlayService.EXTRA_OPEN_SURAH, -1)

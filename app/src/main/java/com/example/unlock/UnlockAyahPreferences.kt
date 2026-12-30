@@ -67,7 +67,7 @@ object UnlockAyahPreferences {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putLong(KEY_LAST_SHOWN_MILLIS, nowMillis)
-            .apply()
+            .commit()
     }
 
     fun formatCooldownLabel(minutes: Int): String {

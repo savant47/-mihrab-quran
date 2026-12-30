@@ -417,6 +417,21 @@ class KhatmaViewModel(application: Application) : AndroidViewModel(application) 
         _showCompletionDialog.value = false
     }
 
+    /**
+     * Reloads Primary Khatma tracks directly from disk so progress saved while the app was
+     * backgrounded (e.g., from UnlockAyahOverlayService) is immediately reflected in the UI
+     * and never overwritten with stale in-memory state.
+     */
+    fun reloadKhatmaStateFromDisk() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repository.reloadFromDisk()
+            } catch (e: Exception) {
+                Log.e(TAG, "Error reloading Khatma state from disk", e)
+            }
+        }
+    }
+
     fun startNextKhatma() {
         val currentState = _uiState.value as? KhatmaUiState.Success
         val activeTrack = currentState?.activeTrack ?: defaultTrack

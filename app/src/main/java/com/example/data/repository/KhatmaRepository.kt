@@ -23,6 +23,10 @@ class KhatmaRepository(context: Context) {
         return localStorage.tracksFlow
     }
 
+    fun reloadFromDisk(): List<KhatmaTrack> {
+        return localStorage.reloadFromDisk()
+    }
+
     fun createKhatmaTrack(trackName: String): String {
         val newId = "track_${System.currentTimeMillis()}"
         val newTrack = KhatmaTrack(

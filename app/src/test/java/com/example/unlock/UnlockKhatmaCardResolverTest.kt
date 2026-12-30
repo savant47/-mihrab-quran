@@ -111,4 +111,67 @@ class UnlockKhatmaCardResolverTest {
         assertTrue(UnlockKhatmaCardResolver.shouldTriggerUnlockOverlay(base + twelveHoursMs, base, twelveHoursMs))
         assertTrue(UnlockKhatmaCardResolver.shouldTriggerUnlockOverlay(base + 1_000L, base, 0L))
     }
+
+    @Test
+    fun primaryKhatmaPersistence_alHajj61To62To63To64To65_neverRepeatsMarkedAyah() {
+        val surahs = listOf(
+            makeSurah(22, "الحج", 78, 339)
+        )
+
+        // Starting from Al-Hajj 22:61 read -> resolver returns 22:62
+        val card62 = UnlockKhatmaCardResolver.resolveNextUnreadCard(
+            surahs = surahs,
+            lastReadSurahNumber = 22,
+            lastReadAyahNumber = 61,
+            hasReadProgress = true
+        )
+        assertEquals(22, card62.surahNumber)
+        assertEquals(62, card62.startAyahNumber)
+        assertEquals(62, card62.endAyahNumber)
+
+        // Marking 22:62 as read -> fresh resolver read returns 22:63 (never 22:62 again)
+        val card63 = UnlockKhatmaCardResolver.resolveNextUnreadCard(
+            surahs = surahs,
+            lastReadSurahNumber = card62.surahNumber,
+            lastReadAyahNumber = card62.endAyahNumber,
+            hasReadProgress = true
+        )
+        assertEquals(22, card63.surahNumber)
+        assertEquals(63, card63.startAyahNumber)
+        assertEquals(63, card63.endAyahNumber)
+
+        // Stepping 22:63 -> 22:64 via التالية and marking read -> fresh resolver read returns 22:65
+        val card64 = UnlockKhatmaCardResolver.resolveNextCard(surahs, card63)
+        assertEquals(22, card64.surahNumber)
+        assertEquals(64, card64.endAyahNumber)
+
+        val card65 = UnlockKhatmaCardResolver.resolveNextUnreadCard(
+            surahs = surahs,
+            lastReadSurahNumber = card64.surahNumber,
+            lastReadAyahNumber = card64.endAyahNumber,
+            hasReadProgress = true
+        )
+        assertEquals(22, card65.surahNumber)
+        assertEquals(65, card65.startAyahNumber)
+        assertEquals(65, card65.endAyahNumber)
+    }
+
+    @Test
+    fun inlineAyahFormatting_attachesRosetteMarkerInlineWithNbspNoNewline() {
+        val text = "ذَٰلِكَ بِأَنَّ اللَّهَ هُوَ الْحَقُّ"
+        val formatted = UnlockKhatmaCardResolver.formatInlineAyahText(text, 62)
+
+        assertFalse("Inline ayah must not contain newline before marker", formatted.contains('\n'))
+        val expectedMarker = UnlockKhatmaCardResolver.mushafAyahRosetteGlyph(62)
+        assertTrue(
+            "Expected NBSP + Mushaf rosette glyph inline at end",
+            formatted.endsWith("${UnlockKhatmaCardResolver.NBSP}$expectedMarker")
+        )
+
+        val surahs = listOf(makeSurah(22, "الحج", 78, 339))
+        val card = UnlockKhatmaCardResolver.resolveCard(surahs, 22, 62)
+        assertEquals(1, card.verseSegments.size)
+        assertEquals(expectedMarker, card.verseSegments.first().markerGlyph)
+        assertFalse(card.formattedText.contains('\n'))
+    }
 }

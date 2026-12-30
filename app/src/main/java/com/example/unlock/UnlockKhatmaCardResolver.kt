@@ -15,6 +15,12 @@ data class ResolverSurah(
     val verses: List<ResolverVerse>
 )
 
+data class OverlayVerseSegment(
+    val ayahNumber: Int,
+    val textAr: String,
+    val markerGlyph: String
+)
+
 data class UnlockCardContent(
     val surahNumber: Int,
     val surahNameAr: String,
@@ -25,7 +31,8 @@ data class UnlockCardContent(
     val formattedText: String,
     val showBasmalah: Boolean,
     val isFullShortSurah: Boolean,
-    val isKhatmaCompleted: Boolean = false
+    val isKhatmaCompleted: Boolean = false,
+    val verseSegments: List<OverlayVerseSegment> = emptyList()
 ) {
     val subtitleAr: String
         get() = when {
@@ -43,6 +50,27 @@ object UnlockKhatmaCardResolver {
     const val SHORT_SURAH_MAX_AYAHS = 6
     const val JUZ_30_FIRST_SURAH = 78
     const val BASMALAH_AR = "بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ"
+    const val NBSP = '\u00A0'
+
+    /**
+     * Exact same Mushaf ayah-end rosette glyph helper used in QuranReaderScreen.kt
+     * for the bundled KFGQPC Uthmanic Hafs typeface (0xFC00..0xFD1D).
+     */
+    fun mushafAyahRosetteGlyph(ayahNumber: Int): String {
+        return if (ayahNumber in 1..286) {
+            Char(0xFC00 + (ayahNumber - 1)).toString()
+        } else {
+            "\u06DD${toArabicDigits(ayahNumber)}"
+        }
+    }
+
+    /**
+     * Formats a single Ayah with its inline Mushaf rosette marker attached via NBSP
+     * so it flows right next to the final word and never wraps onto a standalone line.
+     */
+    fun formatInlineAyahText(textAr: String, ayahNumber: Int): String {
+        return "${textAr.trim()}$NBSP${mushafAyahRosetteGlyph(ayahNumber)}"
+    }
 
     /**
      * Short Surahs that should be displayed in full on the unlock card:
@@ -77,6 +105,36 @@ object UnlockKhatmaCardResolver {
             }
         }
         return sb.toString()
+    }
+
+    /**
+     * Resolves the NEXT UNREAD card given the Primary Khatma's last-read position.
+     * - When [hasReadProgress] is false (brand new Khatma at 1:1 with no pages read), starts at 1:1.
+     * - Otherwise advances one Ayah past ([lastReadSurahNumber], [lastReadAyahNumber]) so
+     *   marking 22:62 as read causes the next unlock to open at 22:63 (never 22:62 again).
+     */
+    fun resolveNextUnreadCard(
+        surahs: List<ResolverSurah>,
+        lastReadSurahNumber: Int,
+        lastReadAyahNumber: Int,
+        hasReadProgress: Boolean,
+        isCompleted: Boolean = false
+    ): UnlockCardContent {
+        if (isCompleted) return completedCard()
+        if (!hasReadProgress) {
+            return resolveCard(surahs, lastReadSurahNumber, lastReadAyahNumber)
+        }
+        val sortedSurahs = surahs.sortedBy { it.number }
+        val idx = sortedSurahs.indexOfFirst { it.number == lastReadSurahNumber }
+        if (idx < 0) return completedCard()
+        val surah = sortedSurahs[idx]
+        val nextAyah = lastReadAyahNumber.coerceAtLeast(1) + 1
+        return if (nextAyah <= surah.verses.size) {
+            resolveCard(sortedSurahs, surah.number, nextAyah)
+        } else {
+            val nextSurah = sortedSurahs.getOrNull(idx + 1) ?: return completedCard()
+            resolveCard(sortedSurahs, nextSurah.number, 1)
+        }
     }
 
     fun resolveCard(
@@ -131,8 +189,15 @@ object UnlockKhatmaCardResolver {
                 .ifEmpty { effectiveSurah.verses }
             val firstVerse = versesToShow.first()
             val lastVerse = versesToShow.last()
+            val segments = versesToShow.map { v ->
+                OverlayVerseSegment(
+                    ayahNumber = v.ayahNumber,
+                    textAr = v.textAr.trim(),
+                    markerGlyph = mushafAyahRosetteGlyph(v.ayahNumber)
+                )
+            }
             val text = versesToShow.joinToString(" ") { v ->
-                "${v.textAr.trim()} ﴿${toArabicDigits(v.ayahNumber)}﴾"
+                formatInlineAyahText(v.textAr, v.ayahNumber)
             }
             val showBasmalah = effectiveSurah.number != 1 && effectiveSurah.number != 9 && firstVerse.ayahNumber == 1
             UnlockCardContent(
@@ -145,12 +210,18 @@ object UnlockKhatmaCardResolver {
                 formattedText = text,
                 showBasmalah = showBasmalah,
                 isFullShortSurah = true,
-                isKhatmaCompleted = false
+                isKhatmaCompleted = false,
+                verseSegments = segments
             )
         } else {
             val verse = effectiveSurah.verses.firstOrNull { it.ayahNumber == effectiveAyahStart }
                 ?: effectiveSurah.verses.firstOrNull()
                 ?: return completedCard()
+            val segment = OverlayVerseSegment(
+                ayahNumber = verse.ayahNumber,
+                textAr = verse.textAr.trim(),
+                markerGlyph = mushafAyahRosetteGlyph(verse.ayahNumber)
+            )
             UnlockCardContent(
                 surahNumber = effectiveSurah.number,
                 surahNameAr = effectiveSurah.nameAr,
@@ -158,10 +229,11 @@ object UnlockKhatmaCardResolver {
                 endAyahNumber = verse.ayahNumber,
                 startPageNumber = verse.page.coerceIn(1, 604),
                 endPageNumber = verse.page.coerceIn(1, 604),
-                formattedText = "${verse.textAr.trim()} ﴿${toArabicDigits(verse.ayahNumber)}﴾",
+                formattedText = formatInlineAyahText(verse.textAr, verse.ayahNumber),
                 showBasmalah = false,
                 isFullShortSurah = false,
-                isKhatmaCompleted = false
+                isKhatmaCompleted = false,
+                verseSegments = listOf(segment)
             )
         }
     }

@@ -18,6 +18,9 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -35,9 +38,11 @@ import com.example.MainActivity
 import com.example.MihrabiApplication
 import com.example.R
 import com.example.data.OfflineQuranDatabase
+import com.example.data.local.AppDiagnosticLogger
 import com.example.data.local.LocalKhatmaStorage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -222,8 +227,9 @@ class UnlockAyahOverlayService : Service() {
                 val surahs = loadResolverSurahs()
                 cachedSurahs = surahs
                 val storage = LocalKhatmaStorage.getInstance(this@UnlockAyahOverlayService)
-                val mainTrack = storage.tracksFlow.value.firstOrNull { it.trackId == "main" }
-                    ?: storage.tracksFlow.value.firstOrNull()
+                val freshTracks = storage.reloadFromDisk()
+                val mainTrack = freshTracks.firstOrNull { it.trackId == "main" }
+                    ?: freshTracks.firstOrNull()
 
                 val surahName = mainTrack?.authoritativeSurah ?: "الفاتحة"
                 val ayahNum = (mainTrack?.authoritativeAyah ?: 1).coerceAtLeast(1)
@@ -231,15 +237,28 @@ class UnlockAyahOverlayService : Service() {
                     it.nameAr.trim() == surahName.trim()
                 } ?: surahs.firstOrNull()
 
-                if (mainTrack?.isCompleted == true) {
-                    UnlockKhatmaCardResolver.resolveCard(surahs, 114, 7)
-                } else {
-                    val startSurahNumber = matchedSurah?.number ?: 1
-                    UnlockKhatmaCardResolver.resolveCard(surahs, startSurahNumber, ayahNum)
-                }
+                val hasReadProgress = mainTrack != null && (
+                    mainTrack.khatmahProgressPage > 1 ||
+                        mainTrack.khatmahProgressAyah > 1 ||
+                        mainTrack.completedRubCount > 0 ||
+                        mainTrack.completedKhatmahsCount > 0
+                    )
+
+                UnlockKhatmaCardResolver.resolveNextUnreadCard(
+                    surahs = surahs,
+                    lastReadSurahNumber = matchedSurah?.number ?: 1,
+                    lastReadAyahNumber = ayahNum,
+                    hasReadProgress = hasReadProgress,
+                    isCompleted = mainTrack?.isCompleted == true
+                )
             }
 
             currentCard = initialCard
+            AppDiagnosticLogger.logEvent(
+                category = "OVERLAY",
+                title = "عرض بطاقة فتح الشاشة: سورة ${initialCard.surahNameAr} (${initialCard.surahNumber}:${initialCard.startAyahNumber}..${initialCard.endAyahNumber})",
+                details = if (forcePreview) "معاينة" else "فتح القفل"
+            )
             attachOverlayView(initialCard)
             if (!forcePreview) {
                 UnlockAyahPreferences.markShownOrDismissedNow(this@UnlockAyahOverlayService)
@@ -267,6 +286,29 @@ class UnlockAyahOverlayService : Service() {
         }
     }
 
+    private fun buildMushafCardSpannable(card: UnlockCardContent): CharSequence {
+        if (card.verseSegments.isEmpty()) return card.formattedText
+        val markerColor = Color.parseColor("#8A5D00")
+        val sb = SpannableStringBuilder()
+        card.verseSegments.forEachIndexed { index, seg ->
+            if (index > 0) {
+                sb.append(" ")
+            }
+            sb.append(seg.textAr)
+            sb.append(UnlockKhatmaCardResolver.NBSP)
+            val markerStart = sb.length
+            sb.append(seg.markerGlyph)
+            val markerEnd = sb.length
+            sb.setSpan(
+                ForegroundColorSpan(markerColor),
+                markerStart,
+                markerEnd,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+        return sb
+    }
+
     private fun attachOverlayView(card: UnlockCardContent) {
         val wm = windowManager ?: return
         val dp = { value: Int ->
@@ -277,10 +319,15 @@ class UnlockAyahOverlayService : Service() {
             ).toInt()
         }
 
+        // Reuse Mihrabi's exact Mushaf reader typeface (KFGQPC Uthmanic Hafs)
         val quranFont: Typeface? = try {
-            ResourcesCompat.getFont(this, R.font.amiri_quran)
+            ResourcesCompat.getFont(this, R.font.kfgqpc_uthmanic_hafs)
         } catch (_: Exception) {
-            null
+            try {
+                ResourcesCompat.getFont(this, R.font.amiri_quran)
+            } catch (_: Exception) {
+                null
+            }
         }
         val boldFont: Typeface? = try {
             ResourcesCompat.getFont(this, R.font.amiri_bold)
@@ -291,20 +338,43 @@ class UnlockAyahOverlayService : Service() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
-            setPadding(dp(18), dp(16), dp(18), dp(16))
+            setPadding(dp(16), dp(12), dp(16), dp(12))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#FDF8EC"))
-                cornerRadius = dp(20).toFloat()
+                cornerRadius = dp(18).toFloat()
                 setStroke(dp(1), Color.parseColor("#C59B27"))
             }
             elevation = dp(10).toFloat()
         }
 
-        // Header Row
+        val windowType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        val widthPx = (resources.displayMetrics.widthPixels * 0.92f).toInt()
+        val windowParams = WindowManager.LayoutParams(
+            widthPx,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            windowType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.CENTER
+        }
+
+        // Header Row (compact)
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
 
         val headerTextCol = LinearLayout(this).apply {
@@ -314,31 +384,57 @@ class UnlockAyahOverlayService : Service() {
 
         val titleView = TextView(this).apply {
             text = "ورد الختمة الرئيسية"
-            textSize = 16f
+            textSize = 15f
             setTextColor(Color.parseColor("#0F5257"))
             typeface = boldFont ?: Typeface.DEFAULT_BOLD
+            includeFontPadding = false
         }
 
         val subtitleView = TextView(this).apply {
             text = card.subtitleAr
-            textSize = 12.5f
+            textSize = 12f
             setTextColor(Color.parseColor("#8C620A"))
             typeface = boldFont ?: Typeface.DEFAULT_BOLD
+            includeFontPadding = false
+            setPadding(0, dp(2), 0, 0)
         }
 
         headerTextCol.addView(titleView)
         headerTextCol.addView(subtitleView)
 
+        val nextAyahBtn = TextView(this).apply {
+            text = "التالية ←"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            minHeight = dp(34)
+            setTextColor(Color.parseColor("#0F5257"))
+            typeface = boldFont ?: Typeface.DEFAULT_BOLD
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#EBE1C9"))
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), Color.parseColor("#88C59B27"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(4)
+            }
+            visibility = if (card.isKhatmaCompleted) View.GONE else View.VISIBLE
+        }
+
         val closeBtn = TextView(this).apply {
             text = "×"
-            textSize = 24f
+            textSize = 22f
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#6B5B45"))
-            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
             setOnClickListener { dismissOverlay(updateCooldown = true) }
         }
 
         headerRow.addView(headerTextCol)
+        headerRow.addView(nextAyahBtn)
         headerRow.addView(closeBtn)
         root.addView(headerRow)
 
@@ -351,43 +447,60 @@ class UnlockAyahOverlayService : Service() {
                     dp(1)
                 ).apply {
                     topMargin = dp(8)
-                    bottomMargin = dp(10)
+                    bottomMargin = dp(8)
                 }
             }
         )
 
-        // Scrollable Body with capped height so bottom buttons are always reachable
-        val maxBodyHeightPx = (resources.displayMetrics.heightPixels * 0.42f).toInt().coerceAtLeast(dp(160))
+        // Scrollable Body capped at <= 52% of screen height; wraps tightly for short ayahs
+        val maxBodyHeightPx = (resources.displayMetrics.heightPixels * 0.52f).toInt().coerceAtLeast(dp(140))
         val bodyScroll = object : ScrollView(this) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val cappedHeightSpec = MeasureSpec.makeMeasureSpec(maxBodyHeightPx, MeasureSpec.AT_MOST)
                 super.onMeasure(widthMeasureSpec, cappedHeightSpec)
             }
+        }.apply {
+            isVerticalScrollBarEnabled = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
 
         val bodyCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(4), dp(2), dp(4), dp(6))
+            setPadding(dp(4), dp(2), dp(4), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
 
         val basmalahView = TextView(this).apply {
             text = UnlockKhatmaCardResolver.BASMALAH_AR
-            textSize = 18f
+            textSize = 19f
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#0F5257"))
             typeface = quranFont ?: Typeface.DEFAULT_BOLD
+            includeFontPadding = false
             visibility = if (card.showBasmalah) View.VISIBLE else View.GONE
-            setPadding(0, 0, 0, dp(8))
+            setPadding(0, 0, 0, dp(4))
         }
 
         val ayahView = TextView(this).apply {
-            text = card.formattedText
-            textSize = if (card.isFullShortSurah) 19f else 21f
+            text = buildMushafCardSpannable(card)
+            textSize = if (card.isFullShortSurah) 20f else 22f
             gravity = Gravity.CENTER
-            setLineSpacing(dp(4).toFloat(), 1.25f)
+            // Balanced line spacing for KFGQPC Uthmanic Hafs (font already has generous ascenders/descenders)
+            setLineSpacing(0f, 1.12f)
+            includeFontPadding = false
             setTextColor(Color.parseColor("#1A110B"))
             typeface = quranFont ?: Typeface.DEFAULT
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
 
         bodyCol.addView(basmalahView)
@@ -395,61 +508,47 @@ class UnlockAyahOverlayService : Service() {
         bodyScroll.addView(bodyCol)
         root.addView(bodyScroll)
 
-        // Small Inline Next-Ayah Arrow Button
-        val nextArrowRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(6)
-                bottomMargin = dp(10)
-            }
-        }
-
-        val nextAyahBtn = TextView(this).apply {
-            text = "التالية ←"
-            textSize = 12f
-            setTextColor(Color.parseColor("#0F5257"))
-            typeface = boldFont ?: Typeface.DEFAULT_BOLD
-            setPadding(dp(14), dp(6), dp(14), dp(6))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#EBE1C9"))
-                cornerRadius = dp(16).toFloat()
-                setStroke(dp(1), Color.parseColor("#88C59B27"))
-            }
-            visibility = if (card.isKhatmaCompleted) View.GONE else View.VISIBLE
-            setOnClickListener {
-                val active = currentCard ?: return@setOnClickListener
-                serviceScope.launch {
-                    val next = withContext(Dispatchers.IO) {
-                        val surahs = cachedSurahs.ifEmpty { loadResolverSurahs().also { cachedSurahs = it } }
-                        UnlockKhatmaCardResolver.resolveNextCard(surahs, active)
-                    }
-                    currentCard = next
-                    subtitleView.text = next.subtitleAr
-                    basmalahView.visibility = if (next.showBasmalah) View.VISIBLE else View.GONE
-                    ayahView.text = next.formattedText
-                    ayahView.textSize = if (next.isFullShortSurah) 19f else 21f
-                    visibility = if (next.isKhatmaCompleted) View.GONE else View.VISIBLE
-                    bodyScroll.scrollTo(0, 0)
+        // Wire Next-Ayah stepping button & smoothly resize window to fit new ayah
+        nextAyahBtn.setOnClickListener {
+            val active = currentCard ?: return@setOnClickListener
+            serviceScope.launch {
+                val next = withContext(Dispatchers.IO) {
+                    val surahs = cachedSurahs.ifEmpty { loadResolverSurahs().also { cachedSurahs = it } }
+                    UnlockKhatmaCardResolver.resolveNextCard(surahs, active)
+                }
+                currentCard = next
+                AppDiagnosticLogger.logEvent(
+                    category = "OVERLAY",
+                    title = "زر التالية: ${next.surahNumber}:${next.endAyahNumber}",
+                    details = "سورة ${next.surahNameAr}"
+                )
+                subtitleView.text = next.subtitleAr
+                basmalahView.visibility = if (next.showBasmalah) View.VISIBLE else View.GONE
+                ayahView.text = buildMushafCardSpannable(next)
+                ayahView.textSize = if (next.isFullShortSurah) 20f else 22f
+                nextAyahBtn.visibility = if (next.isKhatmaCompleted) View.GONE else View.VISIBLE
+                bodyScroll.scrollTo(0, 0)
+                root.requestLayout()
+                try {
+                    windowManager?.updateViewLayout(root, windowParams)
+                } catch (_: Exception) {
                 }
             }
         }
-        nextArrowRow.addView(nextAyahBtn)
-        root.addView(nextArrowRow)
 
-        // Bottom Action Row (2 prominent buttons >= 48dp)
+        // Bottom Action Row (compact spacing, comfortable >= 46dp touch targets)
         val actionsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+            ).apply {
+                topMargin = dp(10)
+            }
         }
 
+        var isSavingProgress = false
         val markReadBtn = Button(this).apply {
             text = "✓ تمت القراءة"
             textSize = 14f
@@ -460,31 +559,64 @@ class UnlockAyahOverlayService : Service() {
                 setColor(Color.parseColor("#16A34A"))
                 cornerRadius = dp(12).toFloat()
             }
-            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
-                marginEnd = dp(6)
+            layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+                marginEnd = dp(5)
             }
             setOnClickListener {
+                if (isSavingProgress) return@setOnClickListener
                 val shown = currentCard ?: card
-                if (!shown.isKhatmaCompleted) {
-                    serviceScope.launch {
-                        withContext(Dispatchers.IO) {
+                if (shown.isKhatmaCompleted) {
+                    dismissOverlay(updateCooldown = true)
+                    return@setOnClickListener
+                }
+                isSavingProgress = true
+                isEnabled = false
+                text = "جارٍ الحفظ..."
+
+                serviceScope.launch {
+                    val saveResult = withContext(NonCancellable + Dispatchers.IO) {
+                        runCatching {
                             val storage = LocalKhatmaStorage.getInstance(this@UnlockAyahOverlayService)
-                            storage.updateTrackCheckpointSilently(
+                            storage.updateTrackCheckpointSynchronously(
                                 trackId = "main",
                                 surah = shown.surahNameAr,
                                 ayah = shown.endAyahNumber,
                                 page = shown.endPageNumber
                             )
+                            val surahs = cachedSurahs.ifEmpty { loadResolverSurahs().also { cachedSurahs = it } }
+                            UnlockKhatmaCardResolver.computeNextUnreadPosition(surahs, shown)
                         }
+                    }
+
+                    saveResult.onSuccess { nextPos ->
+                        val nextLabel = if (nextPos != null) "${nextPos.first}:${nextPos.second}" else "تمت الختمة"
+                        AppDiagnosticLogger.logEvent(
+                            category = "OVERLAY",
+                            title = "حفظ تقدم الختمة الرئيسية: سورة ${shown.surahNameAr} (${shown.surahNumber}:${shown.endAyahNumber}) -> التالي $nextLabel",
+                            details = "صفحة ${shown.endPageNumber}"
+                        )
+                        UnlockAyahPreferences.markShownOrDismissedNow(this@UnlockAyahOverlayService)
                         Toast.makeText(
                             this@UnlockAyahOverlayService,
-                            "تم حفظ التقدم في الختمة",
+                            "تم حفظ التقدم عند سورة ${shown.surahNameAr} آية ${shown.endAyahNumber}",
                             Toast.LENGTH_SHORT
                         ).show()
-                        dismissOverlay(updateCooldown = true)
+                        dismissOverlay(updateCooldown = false)
+                    }.onFailure { err ->
+                        AppDiagnosticLogger.logError(
+                            source = "OVERLAY",
+                            error = "خطأ في حفظ التقدم: ${err.message ?: err.javaClass.simpleName}",
+                            throwable = err
+                        )
+                        Toast.makeText(
+                            this@UnlockAyahOverlayService,
+                            "تعذّر حفظ التقدم: ${err.message ?: "خطأ غير متوقع"}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        isSavingProgress = false
+                        isEnabled = true
+                        text = "✓ تمت القراءة"
                     }
-                } else {
-                    dismissOverlay(updateCooldown = true)
                 }
             }
         }
@@ -499,8 +631,8 @@ class UnlockAyahOverlayService : Service() {
                 setColor(Color.parseColor("#0F766E"))
                 cornerRadius = dp(12).toFloat()
             }
-            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
-                marginStart = dp(6)
+            layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+                marginStart = dp(5)
             }
             setOnClickListener {
                 val shown = currentCard ?: card
@@ -524,32 +656,13 @@ class UnlockAyahOverlayService : Service() {
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#6B5B45"))
-            setPadding(dp(8), dp(8), dp(8), 0)
+            setPadding(dp(8), dp(6), dp(8), 0)
             setOnClickListener { dismissOverlay(updateCooldown = true) }
         }
         root.addView(ignoreView)
 
-        val windowType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
-
-        val widthPx = (resources.displayMetrics.widthPixels * 0.92f).toInt()
-        val params = WindowManager.LayoutParams(
-            widthPx,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            windowType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.CENTER
-        }
-
         try {
-            wm.addView(root, params)
+            wm.addView(root, windowParams)
             overlayView = root
         } catch (_: Exception) {
             overlayView = null

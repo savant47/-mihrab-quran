@@ -38,11 +38,12 @@ class LocalKhatmaStorage private constructor(context: Context) {
         trackId: String,
         surah: String,
         ayah: Int,
-        page: Int
+        page: Int,
+        commitSync: Boolean = false
     ) {
         val clampedPage = page.coerceIn(1, QuranDataHelper.TOTAL_PAGES)
         val safeAyah = ayah.coerceAtLeast(1)
-        quranPrefs.edit()
+        val editor = quranPrefs.edit()
             .putInt("last_viewed_page_$trackId", clampedPage)
             .putInt("last_read_page_$trackId", clampedPage)
             .putString("last_read_surah_$trackId", surah)
@@ -51,7 +52,22 @@ class LocalKhatmaStorage private constructor(context: Context) {
             .putInt("last_read_page", clampedPage)
             .putString("last_read_surah", surah)
             .putInt("last_read_ayah", safeAyah)
-            .apply()
+        if (commitSync) {
+            editor.commit()
+        } else {
+            editor.apply()
+        }
+    }
+
+    /**
+     * Reloads Primary Khatma tracks and guest user directly from persistent SharedPreferences.
+     * Prevents stale in-memory cache reads/overwrites between UnlockAyahOverlayService and MainActivity.
+     */
+    fun reloadFromDisk(): List<KhatmaTrack> {
+        val freshTracks = loadTracks()
+        _tracksFlow.value = freshTracks
+        _guestUserFlow.value = loadGuestUser()
+        return freshTracks
     }
 
     private val _guestUserFlow = MutableStateFlow(loadGuestUser())
@@ -361,8 +377,8 @@ class LocalKhatmaStorage private constructor(context: Context) {
         )
     }
 
-    fun saveGuestUser(user: User) {
-        try {
+    fun saveGuestUser(user: User, commitSync: Boolean = false): Boolean {
+        return try {
             val obj = JSONObject().apply {
                 put("uid", user.uid)
                 put("email", user.email)
@@ -375,10 +391,12 @@ class LocalKhatmaStorage private constructor(context: Context) {
                 put("completedRubCount", user.completedRubCount)
                 put("progressPercentage", user.progressPercentage)
             }
-            prefs.edit().putString(KEY_GUEST_USER, obj.toString()).apply()
+            val editor = prefs.edit().putString(KEY_GUEST_USER, obj.toString())
+            val ok = if (commitSync) editor.commit() else { editor.apply(); true }
             _guestUserFlow.value = user
+            ok
         } catch (e: Exception) {
-            // ignore
+            false
         }
     }
 
@@ -507,8 +525,8 @@ class LocalKhatmaStorage private constructor(context: Context) {
         return listOf(defaultTrack)
     }
 
-    fun saveTracks(tracks: List<KhatmaTrack>) {
-        try {
+    fun saveTracks(tracks: List<KhatmaTrack>, commitSync: Boolean = false): Boolean {
+        return try {
             val arr = JSONArray()
             tracks.forEach { track ->
                 val obj = JSONObject().apply {
@@ -533,10 +551,12 @@ class LocalKhatmaStorage private constructor(context: Context) {
                 }
                 arr.put(obj)
             }
-            prefs.edit().putString(KEY_TRACKS, arr.toString()).apply()
+            val editor = prefs.edit().putString(KEY_TRACKS, arr.toString())
+            val ok = if (commitSync) editor.commit() else { editor.apply(); true }
             _tracksFlow.value = tracks
+            ok
         } catch (e: Exception) {
-            // ignore
+            false
         }
     }
 
@@ -696,42 +716,75 @@ class LocalKhatmaStorage private constructor(context: Context) {
         ayah: Int,
         page: Int
     ) {
+        updateTrackCheckpointInternal(trackId, surah, ayah, page, commitSync = false)
+    }
+
+    /**
+     * Durable, synchronous checkpoint save using SharedPreferences.commit().
+     * Always reloads fresh tracks from disk first so an overlay save never clobbers
+     * newer changes made in the main app (and vice versa).
+     * Throws an IllegalStateException if the disk commit fails.
+     */
+    fun updateTrackCheckpointSynchronously(
+        trackId: String,
+        surah: String,
+        ayah: Int,
+        page: Int
+    ): KhatmaTrack? {
+        return updateTrackCheckpointInternal(trackId, surah, ayah, page, commitSync = true)
+    }
+
+    private fun updateTrackCheckpointInternal(
+        trackId: String,
+        surah: String,
+        ayah: Int,
+        page: Int,
+        commitSync: Boolean
+    ): KhatmaTrack? {
         val clampedPage = page.coerceIn(1, QuranDataHelper.TOTAL_PAGES)
         val safeAyah = ayah.coerceAtLeast(1)
 
-        val currentTracks = _tracksFlow.value.toMutableList()
+        val currentTracks = (if (commitSync) reloadFromDisk() else _tracksFlow.value).toMutableList()
         val activeIndex = currentTracks.indexOfFirst { it.trackId == trackId }
         var updatedTrack: KhatmaTrack? = null
         if (activeIndex >= 0) {
             val existing = currentTracks[activeIndex]
             if (existing.isFixedSurahWerd) {
                 // Keep Fixed Surah Werd anchored to its starting Surah & Page
-                return
+                return existing
             }
             val updated = applyForwardOnlyProgress(existing, surah, safeAyah, clampedPage)
             updatedTrack = updated
             currentTracks[activeIndex] = updated
-            saveTracks(currentTracks)
+            val saved = saveTracks(currentTracks, commitSync = commitSync)
+            if (commitSync && !saved) {
+                throw IllegalStateException("فشل حفظ تقدم الختمة الرئيسية على القرص")
+            }
         }
 
         val authSurah = updatedTrack?.authoritativeSurah ?: surah
         val authAyah = updatedTrack?.authoritativeAyah ?: safeAyah
         val authPage = updatedTrack?.authoritativePage ?: clampedPage
 
-        syncTrackToQuranReaderPrefs(trackId, authSurah, authAyah, authPage)
+        syncTrackToQuranReaderPrefs(trackId, authSurah, authAyah, authPage, commitSync = commitSync)
 
         val currentUser = _guestUserFlow.value
         val effectiveRub = updatedTrack?.completedRubCount ?: currentUser.completedRubCount
         val effectivePct = updatedTrack?.progressPercentage ?: currentUser.progressPercentage
-        saveGuestUser(
+        val userSaved = saveGuestUser(
             currentUser.copy(
                 currentSurah = authSurah,
                 currentAyah = authAyah,
                 currentPage = authPage,
                 completedRubCount = effectiveRub,
                 progressPercentage = effectivePct
-            )
+            ),
+            commitSync = commitSync
         )
+        if (commitSync && !userSaved) {
+            throw IllegalStateException("فشل تحديث ملف القارئ بعد حفظ التقدم")
+        }
+        return updatedTrack
     }
 
     /**
