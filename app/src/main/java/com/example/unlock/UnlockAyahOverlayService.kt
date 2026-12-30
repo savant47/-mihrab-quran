@@ -15,6 +15,8 @@ import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
@@ -37,14 +39,17 @@ import androidx.core.content.res.ResourcesCompat
 import com.example.MainActivity
 import com.example.MihrabiApplication
 import com.example.R
+import com.example.audio.QuranAudioPlayerManager
 import com.example.data.OfflineQuranDatabase
 import com.example.data.local.AppDiagnosticLogger
 import com.example.data.local.LocalKhatmaStorage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -56,6 +61,7 @@ class UnlockAyahOverlayService : Service() {
     private var currentCard: UnlockCardContent? = null
     private var cachedSurahs: List<ResolverSurah> = emptyList()
     private var isUnlockReceiverRegistered = false
+    private var playbackObserverJob: Job? = null
 
     private val unlockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -334,6 +340,17 @@ class UnlockAyahOverlayService : Service() {
         } catch (_: Exception) {
             Typeface.DEFAULT_BOLD
         }
+        val btnBoldTypeface: Typeface = try {
+            if (boldFont != null && boldFont.isBold) {
+                boldFont
+            } else if (boldFont != null) {
+                Typeface.create(boldFont, Typeface.BOLD)
+            } else {
+                Typeface.DEFAULT_BOLD
+            }
+        } catch (_: Exception) {
+            Typeface.DEFAULT_BOLD
+        }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -424,6 +441,25 @@ class UnlockAyahOverlayService : Service() {
             visibility = if (card.isKhatmaCompleted) View.GONE else View.VISIBLE
         }
 
+        val playAudioBtn = TextView(this).apply {
+            text = "▶"
+            textSize = 14f
+            gravity = Gravity.CENTER
+            textAlignment = View.TEXT_ALIGNMENT_CENTER
+            setTextColor(Color.parseColor("#0F5257"))
+            typeface = btnBoldTypeface
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#EBE1C9"))
+                cornerRadius = dp(17).toFloat()
+                setStroke(dp(1), Color.parseColor("#88C59B27"))
+            }
+            contentDescription = "استماع للآية"
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
+                marginEnd = dp(4)
+            }
+            visibility = if (card.isKhatmaCompleted) View.GONE else View.VISIBLE
+        }
+
         val closeBtn = TextView(this).apply {
             text = "×"
             textSize = 22f
@@ -434,6 +470,7 @@ class UnlockAyahOverlayService : Service() {
         }
 
         headerRow.addView(headerTextCol)
+        headerRow.addView(playAudioBtn)
         headerRow.addView(nextAyahBtn)
         headerRow.addView(closeBtn)
         root.addView(headerRow)
@@ -508,6 +545,134 @@ class UnlockAyahOverlayService : Service() {
         bodyScroll.addView(bodyCol)
         root.addView(bodyScroll)
 
+        val updateAudioBtnIcon: () -> Unit = {
+            val active = currentCard ?: card
+            val st = QuranAudioPlayerManager.playbackState.value
+            val isThisAyahPlaying = st.isPlaying &&
+                !st.isFullSurahMode &&
+                st.currentSurahNumber == active.surahNumber &&
+                st.currentAyahNumber == active.startAyahNumber
+            playAudioBtn.text = if (isThisAyahPlaying) "⏸" else "▶"
+            playAudioBtn.contentDescription = if (isThisAyahPlaying) "إيقاف مؤقت للآية" else "استماع للآية"
+        }
+
+        val openAudioSettingsFallback: (String) -> Unit = { reason ->
+            AppDiagnosticLogger.logEvent(
+                category = "OVERLAY",
+                title = "تعذّر تشغيل صوت الآية: $reason",
+                details = "فتح إعدادات الصوتيات"
+            )
+            Toast.makeText(
+                this@UnlockAyahOverlayService,
+                AUDIO_UNAVAILABLE_MSG,
+                Toast.LENGTH_LONG
+            ).show()
+            val settingsIntent = Intent(this@UnlockAyahOverlayService, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                val shown = currentCard ?: card
+                putExtra(EXTRA_OPEN_SURAH, shown.surahNumber)
+                putExtra(EXTRA_OPEN_AYAH, shown.startAyahNumber)
+                putExtra(EXTRA_OPEN_PAGE, shown.startPageNumber)
+                putExtra(EXTRA_OPEN_AUDIO_SETTINGS, true)
+            }
+            try {
+                startActivity(settingsIntent)
+            } catch (_: Exception) {
+            }
+        }
+
+        playAudioBtn.setOnClickListener {
+            val active = currentCard ?: return@setOnClickListener
+            if (active.isKhatmaCompleted) return@setOnClickListener
+            serviceScope.launch {
+                withContext(Dispatchers.IO) {
+                    QuranAudioPlayerManager.initPreferences(this@UnlockAyahOverlayService)
+                }
+                val st = QuranAudioPlayerManager.playbackState.value
+                val reciter = st.selectedReciter
+                val isSameAyahActive = !st.isFullSurahMode &&
+                    st.currentSurahNumber == active.surahNumber &&
+                    st.currentAyahNumber == active.startAyahNumber &&
+                    (st.isPlaying || st.isPaused)
+
+                if (isSameAyahActive) {
+                    QuranAudioPlayerManager.togglePlayPause()
+                    AppDiagnosticLogger.logEvent(
+                        category = "OVERLAY",
+                        title = if (st.isPlaying) "إيقاف مؤقت لصوت الآية: ${active.surahNumber}:${active.startAyahNumber}" else "استئناف صوت الآية: ${active.surahNumber}:${active.startAyahNumber}",
+                        details = "القارئ: ${reciter.nameAr}"
+                    )
+                    updateAudioBtnIcon()
+                    return@launch
+                }
+
+                // Resolve audio source: (a) offline for current reciter, (b) online stream if network exists, (c) fallback message
+                val canPlay = withContext(Dispatchers.IO) {
+                    val offlineAyahFile = QuranAudioPlayerManager.getOfflineAyahFile(
+                        this@UnlockAyahOverlayService,
+                        reciter.id,
+                        active.surahNumber,
+                        active.startAyahNumber
+                    )
+                    val hasOfflineAyah = (offlineAyahFile.exists() && offlineAyahFile.length() > 512L) ||
+                        QuranAudioPlayerManager.isSurahAyahsDownloadedOffline(
+                            this@UnlockAyahOverlayService,
+                            reciter.id,
+                            active.surahNumber
+                        ) ||
+                        QuranAudioPlayerManager.isSurahDownloadedOffline(
+                            this@UnlockAyahOverlayService,
+                            reciter.id,
+                            active.surahNumber
+                        )
+                    val hasOnline = isNetworkAvailable()
+                    when {
+                        hasOfflineAyah -> "offline"
+                        hasOnline -> "online"
+                        else -> null
+                    }
+                }
+
+                if (canPlay == null) {
+                    openAudioSettingsFallback("لا يوجد ملف أوفلاين ولا اتصال إنترنت للقارئ ${reciter.nameAr}")
+                    return@launch
+                }
+
+                AppDiagnosticLogger.logEvent(
+                    category = "OVERLAY",
+                    title = "تشغيل الآية ($canPlay): ${active.surahNumber}:${active.startAyahNumber}",
+                    details = "القارئ: ${reciter.nameAr}"
+                )
+                QuranAudioPlayerManager.playSingleAyahOnly(
+                    context = this@UnlockAyahOverlayService,
+                    surahNumber = active.surahNumber,
+                    surahNameAr = active.surahNameAr,
+                    ayahNumber = active.startAyahNumber,
+                    page = active.startPageNumber
+                )
+                updateAudioBtnIcon()
+            }
+        }
+
+        playbackObserverJob?.cancel()
+        playbackObserverJob = serviceScope.launch {
+            var lastReportedError: String? = null
+            QuranAudioPlayerManager.playbackState.collectLatest { st ->
+                updateAudioBtnIcon()
+                val err = st.errorMessage
+                if (!err.isNullOrBlank() && err != lastReportedError) {
+                    lastReportedError = err
+                    AppDiagnosticLogger.logEvent(
+                        category = "OVERLAY",
+                        title = "خطأ تشغيل صوت الآية: $err",
+                        details = "القارئ: ${st.selectedReciter.nameAr}"
+                    )
+                } else if (err.isNullOrBlank()) {
+                    lastReportedError = null
+                }
+            }
+        }
+
         // Wire Next-Ayah stepping button & smoothly resize window to fit new ayah
         nextAyahBtn.setOnClickListener {
             val active = currentCard ?: return@setOnClickListener
@@ -526,7 +691,9 @@ class UnlockAyahOverlayService : Service() {
                 basmalahView.visibility = if (next.showBasmalah) View.VISIBLE else View.GONE
                 ayahView.text = buildMushafCardSpannable(next)
                 ayahView.textSize = if (next.isFullShortSurah) 20f else 22f
+                playAudioBtn.visibility = if (next.isKhatmaCompleted) View.GONE else View.VISIBLE
                 nextAyahBtn.visibility = if (next.isKhatmaCompleted) View.GONE else View.VISIBLE
+                updateAudioBtnIcon()
                 bodyScroll.scrollTo(0, 0)
                 root.requestLayout()
                 try {
@@ -551,15 +718,19 @@ class UnlockAyahOverlayService : Service() {
         var isSavingProgress = false
         val markReadBtn = Button(this).apply {
             text = "✓ تمت القراءة"
-            textSize = 14f
+            textSize = 14.5f
+            gravity = Gravity.CENTER
+            textAlignment = View.TEXT_ALIGNMENT_CENTER
             isAllCaps = false
+            setPadding(dp(8), 0, dp(8), 0)
+            includeFontPadding = false
             setTextColor(Color.WHITE)
-            typeface = boldFont ?: Typeface.DEFAULT_BOLD
+            typeface = btnBoldTypeface
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#16A34A"))
                 cornerRadius = dp(12).toFloat()
             }
-            layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
                 marginEnd = dp(5)
             }
             setOnClickListener {
@@ -623,15 +794,19 @@ class UnlockAyahOverlayService : Service() {
 
         val openMushafBtn = Button(this).apply {
             text = "فتح المصحف"
-            textSize = 14f
+            textSize = 14.5f
+            gravity = Gravity.CENTER
+            textAlignment = View.TEXT_ALIGNMENT_CENTER
             isAllCaps = false
+            setPadding(dp(8), 0, dp(8), 0)
+            includeFontPadding = false
             setTextColor(Color.WHITE)
-            typeface = boldFont ?: Typeface.DEFAULT_BOLD
+            typeface = btnBoldTypeface
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#0F766E"))
                 cornerRadius = dp(12).toFloat()
             }
-            layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
                 marginStart = dp(5)
             }
             setOnClickListener {
@@ -669,10 +844,24 @@ class UnlockAyahOverlayService : Service() {
         }
     }
 
+    private fun isNetworkAvailable(): Boolean {
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun dismissOverlay(updateCooldown: Boolean) {
         if (updateCooldown) {
             UnlockAyahPreferences.markShownOrDismissedNow(this)
         }
+        // Remove only the UI playback observer; do NOT call stopPlayback() so playing ayah finishes naturally.
+        playbackObserverJob?.cancel()
+        playbackObserverJob = null
         val view = overlayView ?: return
         overlayView = null
         try {
@@ -684,12 +873,14 @@ class UnlockAyahOverlayService : Service() {
     companion object {
         private const val CHANNEL_ID = "mihrabi_unlock_ayah_channel"
         private const val NOTIFICATION_ID = 4401
+        private const val AUDIO_UNAVAILABLE_MSG = "اختر قارئاً أو حمّل التلاوة أوفلاين من إعدادات الصوتيات"
 
         const val ACTION_PREVIEW_OVERLAY = "com.example.unlock.ACTION_PREVIEW_OVERLAY"
         const val ACTION_STOP_SERVICE = "com.example.unlock.ACTION_STOP_SERVICE"
         const val EXTRA_OPEN_SURAH = "extra_open_surah"
         const val EXTRA_OPEN_AYAH = "extra_open_ayah"
         const val EXTRA_OPEN_PAGE = "extra_open_page"
+        const val EXTRA_OPEN_AUDIO_SETTINGS = "extra_open_audio_settings"
 
         fun startService(context: Context) {
             val intent = Intent(context, UnlockAyahOverlayService::class.java)
