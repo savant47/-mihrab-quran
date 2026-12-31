@@ -1,5 +1,6 @@
 package com.example.unlock
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -86,6 +87,8 @@ class UnlockAyahOverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ensureNotificationChannel()
+        registerUnlockReceiver()
         when (intent?.action) {
             ACTION_PREVIEW_OVERLAY -> {
                 showOverlayCard(forcePreview = true)
@@ -129,15 +132,37 @@ class UnlockAyahOverlayService : Service() {
             .setContentIntent(pendingIntent)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ServiceCompat.startForeground(
-                this,
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            cancelRecoveryNotification(this)
+        } catch (e: IllegalStateException) {
+            val isFgsBlocked = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                e is ForegroundServiceStartNotAllowedException
+            val errTag = if (isFgsBlocked) "ForegroundServiceStartNotAllowedException" else e.javaClass.simpleName
+            AppDiagnosticLogger.logError(
+                source = "BOOT",
+                error = "تعذّر ترقية خدمة فتح الشاشة ($errTag): ${e.message ?: "unknown"}",
+                throwable = e
             )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+            postRecoveryNotification(this)
+            stopSelf()
+        } catch (e: SecurityException) {
+            AppDiagnosticLogger.logError(
+                source = "BOOT",
+                error = "SecurityException في خدمة فتح الشاشة: ${e.message ?: "unknown"}",
+                throwable = e
+            )
+            postRecoveryNotification(this)
+            stopSelf()
         }
     }
 
@@ -905,7 +930,9 @@ class UnlockAyahOverlayService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "mihrabi_unlock_ayah_channel"
+        private const val RECOVERY_CHANNEL_ID = "mihrabi_unlock_ayah_recovery_channel"
         private const val NOTIFICATION_ID = 4401
+        private const val RECOVERY_NOTIFICATION_ID = 4402
         private const val AUDIO_UNAVAILABLE_MSG = "اختر قارئاً أو حمّل التلاوة أوفلاين من إعدادات الصوتيات"
 
         const val ACTION_PREVIEW_OVERLAY = "com.example.unlock.ACTION_PREVIEW_OVERLAY"
@@ -914,11 +941,107 @@ class UnlockAyahOverlayService : Service() {
         const val EXTRA_OPEN_AYAH = "extra_open_ayah"
         const val EXTRA_OPEN_PAGE = "extra_open_page"
         const val EXTRA_OPEN_AUDIO_SETTINGS = "extra_open_audio_settings"
+        const val EXTRA_RESTART_UNLOCK_OVERLAY = "extra_restart_unlock_overlay"
 
         fun startService(context: Context) {
             val intent = Intent(context, UnlockAyahOverlayService::class.java)
             try {
                 ContextCompat.startForegroundService(context, intent)
+            } catch (e: Exception) {
+                AppDiagnosticLogger.logError(
+                    source = "OVERLAY",
+                    error = "تعذّر تشغيل خدمة فتح الشاشة (${e.javaClass.simpleName}): ${e.message ?: "unknown"}",
+                    throwable = e
+                )
+            }
+        }
+
+        fun startServiceFromBoot(context: Context): String {
+            val intent = Intent(context, UnlockAyahOverlayService::class.java)
+            return try {
+                ContextCompat.startForegroundService(context, intent)
+                cancelRecoveryNotification(context)
+                "started"
+            } catch (e: IllegalStateException) {
+                val isFgsNotAllowed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    e is ForegroundServiceStartNotAllowedException
+                val label = if (isFgsNotAllowed) {
+                    "ForegroundServiceStartNotAllowedException"
+                } else {
+                    e.javaClass.simpleName
+                }
+                AppDiagnosticLogger.logError(
+                    source = "BOOT",
+                    error = "حُظر تشغيل خدمة فتح الشاشة بعد إعادة التشغيل ($label): ${e.message ?: "unknown"}",
+                    throwable = e
+                )
+                postRecoveryNotification(context)
+                "blocked($label: ${e.message ?: "unknown"})"
+            } catch (e: SecurityException) {
+                AppDiagnosticLogger.logError(
+                    source = "BOOT",
+                    error = "رفض أمني لتشغيل خدمة فتح الشاشة (${e.javaClass.simpleName}): ${e.message ?: "unknown"}",
+                    throwable = e
+                )
+                postRecoveryNotification(context)
+                "blocked(${e.javaClass.simpleName}: ${e.message ?: "unknown"})"
+            } catch (e: Exception) {
+                AppDiagnosticLogger.logError(
+                    source = "BOOT",
+                    error = "خطأ في تشغيل خدمة فتح الشاشة (${e.javaClass.simpleName}): ${e.message ?: "unknown"}",
+                    throwable = e
+                )
+                postRecoveryNotification(context)
+                "blocked(${e.javaClass.simpleName}: ${e.message ?: "unknown"})"
+            }
+        }
+
+        fun postRecoveryNotification(context: Context) {
+            try {
+                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    ?: return
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    if (manager.getNotificationChannel(RECOVERY_CHANNEL_ID) == null) {
+                        val channel = NotificationChannel(
+                            RECOVERY_CHANNEL_ID,
+                            "استعادة ورد فتح الشاشة",
+                            NotificationManager.IMPORTANCE_DEFAULT
+                        ).apply {
+                            description = "تنبيه لطيف عند تعذّر التشغيل التلقائي لورد فتح الشاشة بعد إعادة تشغيل الهاتف"
+                            setShowBadge(false)
+                        }
+                        manager.createNotificationChannel(channel)
+                    }
+                }
+                val tapIntent = Intent(context, MainActivity::class.java).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    )
+                    putExtra(EXTRA_RESTART_UNLOCK_OVERLAY, true)
+                }
+                val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                val pendingIntent = PendingIntent.getActivity(context, 4402, tapIntent, pendingFlags)
+
+                val notification = NotificationCompat.Builder(context, RECOVERY_CHANNEL_ID)
+                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setContentTitle("محرابي • ورد فتح الشاشة")
+                    .setContentText("اضغط لإعادة تفعيل ورد فتح الشاشة بعد إعادة تشغيل الهاتف")
+                    .setAutoCancel(true)
+                    .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                    .setContentIntent(pendingIntent)
+                    .build()
+
+                manager.notify(RECOVERY_NOTIFICATION_ID, notification)
+            } catch (_: Exception) {
+            }
+        }
+
+        fun cancelRecoveryNotification(context: Context) {
+            try {
+                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                manager?.cancel(RECOVERY_NOTIFICATION_ID)
             } catch (_: Exception) {
             }
         }

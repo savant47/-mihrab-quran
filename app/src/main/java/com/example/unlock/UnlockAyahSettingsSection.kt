@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.permissions.BackgroundAutostartPermissionsCard
 import com.example.permissions.PermissionsOnboardingDialog
 import com.example.permissions.PermissionsPreferences
 import com.example.ui.theme.DeepCharcoal
@@ -266,6 +267,8 @@ fun UnlockAyahSettingsSection() {
                 )
             }
         }
+
+        BackgroundAutostartPermissionsCard()
     }
 
     if (showPermissionsWizard) {

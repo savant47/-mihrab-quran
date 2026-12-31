@@ -93,6 +93,12 @@ class MainActivity : ComponentActivity() {
 
     private fun consumeMushafOpenIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.getBooleanExtra(UnlockAyahOverlayService.EXTRA_RESTART_UNLOCK_OVERLAY, false)) {
+            intent.removeExtra(UnlockAyahOverlayService.EXTRA_RESTART_UNLOCK_OVERLAY)
+            if (UnlockAyahPreferences.isEnabled(this) && PermissionsPreferences.isOverlayGranted(this)) {
+                UnlockAyahOverlayService.startService(this)
+            }
+        }
         val surah = intent.getIntExtra(UnlockAyahOverlayService.EXTRA_OPEN_SURAH, -1)
         val ayah = intent.getIntExtra(UnlockAyahOverlayService.EXTRA_OPEN_AYAH, -1)
         val page = intent.getIntExtra(UnlockAyahOverlayService.EXTRA_OPEN_PAGE, -1)

@@ -7,7 +7,6 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
-import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,7 +26,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.FolderOpen
@@ -140,8 +138,7 @@ object PermissionsPreferences {
     }
 
     fun isBatteryOptimizationIgnored(context: Context): Boolean {
-        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
-        return pm.isIgnoringBatteryOptimizations(context.packageName)
+        return OemAutostartHelper.isBatteryOptimizationIgnored(context)
     }
 
     fun areAllCorePermissionsGranted(context: Context): Boolean {
@@ -152,17 +149,7 @@ object PermissionsPreferences {
     }
 
     fun isXiaomiOrMiuiDevice(): Boolean {
-        val manufacturer = Build.MANUFACTURER?.lowercase().orEmpty()
-        val brand = Build.BRAND?.lowercase().orEmpty()
-        val fingerprint = Build.FINGERPRINT?.lowercase().orEmpty()
-        return manufacturer.contains("xiaomi") ||
-            manufacturer.contains("redmi") ||
-            manufacturer.contains("poco") ||
-            brand.contains("xiaomi") ||
-            brand.contains("redmi") ||
-            brand.contains("poco") ||
-            fingerprint.contains("miui") ||
-            fingerprint.contains("hyperos")
+        return OemAutostartHelper.isXiaomiOrMiuiDevice()
     }
 
     fun openOverlaySettings(context: Context) {
@@ -190,35 +177,11 @@ object PermissionsPreferences {
     }
 
     fun openBatteryOptimizationSettings(context: Context) {
-        val intent = Intent(
-            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-            Uri.parse("package:${context.packageName}")
-        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (!safeStartActivity(context, intent)) {
-            val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            safeStartActivity(context, fallback)
-        }
+        OemAutostartHelper.openBatteryOptimizationSettings(context)
     }
 
     fun openMiuiPermissionEditor(context: Context) {
-        val miuiIntent = Intent("miui.intent.action.APP_PERM_EDITOR").apply {
-            setClassName(
-                "com.miui.securitycenter",
-                "com.miui.permcenter.permissions.PermissionsEditorActivity"
-            )
-            putExtra("extra_pkgname", context.packageName)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        if (!safeStartActivity(context, miuiIntent)) {
-            val miuiFallback = Intent("miui.intent.action.APP_PERM_EDITOR").apply {
-                putExtra("extra_pkgname", context.packageName)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            if (!safeStartActivity(context, miuiFallback)) {
-                openAppDetailsSettings(context)
-            }
-        }
+        OemAutostartHelper.openMiuiBackgroundPopupSettings(context)
     }
 
     fun openAppDetailsSettings(context: Context) {
@@ -276,7 +239,6 @@ fun PermissionsOnboardingDialog(
             PermissionsPreferences.isAllFilesAccessGranted()
     }
     val batteryGranted = remember(refreshTick) { PermissionsPreferences.isBatteryOptimizationIgnored(context) }
-    val isXiaomi = remember { PermissionsPreferences.isXiaomiOrMiuiDevice() }
 
     Dialog(
         onDismissRequest = {
@@ -391,56 +353,7 @@ fun PermissionsOnboardingDialog(
                         onAction = { PermissionsPreferences.openBatteryOptimizationSettings(context) }
                     )
 
-                    if (isXiaomi) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = Color(0xFFFFF7E6),
-                            border = BorderStroke(1.dp, GoldAccent.copy(alpha = 0.55f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Info,
-                                        contentDescription = null,
-                                        tint = GoldAccent,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = "إذن إضافي لأجهزة شاومي (MIUI / HyperOS)",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp,
-                                        color = GoldAccent
-                                    )
-                                }
-                                Text(
-                                    text = "يُنصح بتفعيل «النوافذ المنبثقة في الخلفية» و«التشغيل التلقائي» لضمان ظهور آية فتح الشاشة.",
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 16.sp,
-                                    color = DeepCharcoal.copy(alpha = 0.85f)
-                                )
-                                OutlinedButton(
-                                    onClick = { PermissionsPreferences.openMiuiPermissionEditor(context) },
-                                    border = BorderStroke(1.dp, GoldAccent),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = GoldAccent),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = "فتح صلاحيات شاومي",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 12.sp
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    BackgroundAutostartPermissionsCard()
                 }
 
                 Row(
