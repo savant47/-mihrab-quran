@@ -59,6 +59,12 @@ class UnlockAyahOverlayService : Service() {
     private var windowManager: WindowManager? = null
     private var overlayView: View? = null
     private var currentCard: UnlockCardContent? = null
+    private var sessionStartSurah: Int = 1
+    private var sessionStartAyah: Int = 1
+    private var sessionStartSurahName: String = "الفاتحة"
+    private var sessionEndSurah: Int = 1
+    private var sessionEndAyah: Int = 1
+    private var sessionEndSurahName: String = "الفاتحة"
     private var cachedSurahs: List<ResolverSurah> = emptyList()
     private var isUnlockReceiverRegistered = false
     private var playbackObserverJob: Job? = null
@@ -260,6 +266,12 @@ class UnlockAyahOverlayService : Service() {
             }
 
             currentCard = initialCard
+            sessionStartSurah = initialCard.surahNumber
+            sessionStartAyah = initialCard.startAyahNumber
+            sessionStartSurahName = initialCard.surahNameAr
+            sessionEndSurah = initialCard.surahNumber
+            sessionEndAyah = initialCard.endAyahNumber
+            sessionEndSurahName = initialCard.surahNameAr
             AppDiagnosticLogger.logEvent(
                 category = "OVERLAY",
                 title = "عرض بطاقة فتح الشاشة: سورة ${initialCard.surahNameAr} (${initialCard.surahNumber}:${initialCard.startAyahNumber}..${initialCard.endAyahNumber})",
@@ -682,6 +694,9 @@ class UnlockAyahOverlayService : Service() {
                     UnlockKhatmaCardResolver.resolveNextCard(surahs, active)
                 }
                 currentCard = next
+                sessionEndSurah = next.surahNumber
+                sessionEndAyah = next.endAyahNumber
+                sessionEndSurahName = next.surahNameAr
                 AppDiagnosticLogger.logEvent(
                     category = "OVERLAY",
                     title = "زر التالية: ${next.surahNumber}:${next.endAyahNumber}",
@@ -755,21 +770,39 @@ class UnlockAyahOverlayService : Service() {
                                 page = shown.endPageNumber
                             )
                             val surahs = cachedSurahs.ifEmpty { loadResolverSurahs().also { cachedSurahs = it } }
-                            UnlockKhatmaCardResolver.computeNextUnreadPosition(surahs, shown)
+                            val verseCounts = surahs.associate { it.number to it.versesCount.coerceAtLeast(it.verses.size) }
+                            val updatedLog = UnlockCardReadingLogStorage.recordSessionSynchronously(
+                                context = this@UnlockAyahOverlayService,
+                                startSurah = sessionStartSurah,
+                                startAyah = sessionStartAyah,
+                                startSurahName = sessionStartSurahName,
+                                endSurah = shown.surahNumber,
+                                endAyah = shown.endAyahNumber,
+                                endSurahName = shown.surahNameAr,
+                                surahVerseCounts = verseCounts
+                            )
+                            val todayKey = UnlockCardReadingLogStorage.currentDateKey()
+                            val todayAyahs = updatedLog.todayStats(todayKey).ayahsCount
+                            val recordedCount = updatedLog.sessions.firstOrNull()?.ayahCount ?: 1
+                            Triple(
+                                UnlockKhatmaCardResolver.computeNextUnreadPosition(surahs, shown),
+                                recordedCount,
+                                todayAyahs
+                            )
                         }
                     }
 
-                    saveResult.onSuccess { nextPos ->
+                    saveResult.onSuccess { (nextPos, recordedCount, todayAyahs) ->
                         val nextLabel = if (nextPos != null) "${nextPos.first}:${nextPos.second}" else "تمت الختمة"
                         AppDiagnosticLogger.logEvent(
                             category = "OVERLAY",
                             title = "حفظ تقدم الختمة الرئيسية: سورة ${shown.surahNameAr} (${shown.surahNumber}:${shown.endAyahNumber}) -> التالي $nextLabel",
-                            details = "صفحة ${shown.endPageNumber}"
+                            details = "صفحة ${shown.endPageNumber} • جلسة الكروت: +$recordedCount آية • اليوم: $todayAyahs آية"
                         )
                         UnlockAyahPreferences.markShownOrDismissedNow(this@UnlockAyahOverlayService)
                         Toast.makeText(
                             this@UnlockAyahOverlayService,
-                            "تم حفظ التقدم عند سورة ${shown.surahNameAr} آية ${shown.endAyahNumber}",
+                            "تم حفظ التقدم • آيات اليوم من الكروت: $todayAyahs آية",
                             Toast.LENGTH_SHORT
                         ).show()
                         dismissOverlay(updateCooldown = false)

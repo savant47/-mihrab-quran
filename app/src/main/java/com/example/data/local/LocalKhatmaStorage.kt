@@ -875,6 +875,13 @@ class LocalKhatmaStorage private constructor(context: Context) {
         val adhkarCustomPrefs = appCtx.getSharedPreferences(AdhkarCustomizationManager.PREFS_NAME, Context.MODE_PRIVATE)
         root.put("adhkarCustomizationsPrefs", sharedPrefsToJson(adhkarCustomPrefs))
 
+        // 9. Floating Unlock Card Daily Reading Log (separate from regular Mushaf reading log)
+        val unlockCardLogPrefs = appCtx.getSharedPreferences(
+            com.example.unlock.UnlockCardReadingLogStorage.PREFS_NAME,
+            Context.MODE_PRIVATE
+        )
+        root.put("unlockCardReadingLogPrefs", sharedPrefsToJson(unlockCardLogPrefs))
+
         return root.toString(2)
     }
 
@@ -982,6 +989,16 @@ class LocalKhatmaStorage private constructor(context: Context) {
                 val adhkarCustomPrefs = appCtx.getSharedPreferences(AdhkarCustomizationManager.PREFS_NAME, Context.MODE_PRIVATE)
                 jsonToSharedPrefs(root.getJSONObject("adhkarCustomizationsPrefs"), adhkarCustomPrefs)
                 AdhkarCustomizationManager.notifyUpdated()
+            }
+
+            // 9. Restore Floating Unlock Card Daily Reading Log (non-destructive for old backups)
+            if (root.has("unlockCardReadingLogPrefs")) {
+                val unlockCardLogPrefs = appCtx.getSharedPreferences(
+                    com.example.unlock.UnlockCardReadingLogStorage.PREFS_NAME,
+                    Context.MODE_PRIVATE
+                )
+                jsonToSharedPrefs(root.getJSONObject("unlockCardReadingLogPrefs"), unlockCardLogPrefs)
+                com.example.unlock.UnlockCardReadingLogStorage.reloadFromDisk(appCtx)
             }
 
             // Refresh all StateFlows immediately so UI reflects restored progress & settings right away

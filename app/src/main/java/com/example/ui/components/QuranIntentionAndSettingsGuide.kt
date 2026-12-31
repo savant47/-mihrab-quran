@@ -808,6 +808,21 @@ fun ComprehensiveSettingsAndGuideTab(
             com.example.unlock.UnlockAyahSettingsSection()
         }
 
+        // 4D. CARD 2D: Separate Daily Counter & Reading Log for Floating Unlock Cards
+        SettingsExpandableSectionCard(
+            title = "📊 سجل قراءة الكروت العائمة (اليومي)",
+            subtitle = "عداد يومي وجلسات مستقلة عن سجل قراءة المصحف",
+            icon = Icons.Default.History,
+            badgeText = "سجل الكروت",
+            isExpanded = expandedSection == "unlock_card_reading_log",
+            onToggle = {
+                expandedSection = if (expandedSection == "unlock_card_reading_log") null else "unlock_card_reading_log"
+            },
+            testTag = "settings_card_unlock_card_reading_log"
+        ) {
+            com.example.unlock.UnlockCardReadingLogSettingsSection()
+        }
+
         // 5. CARD 3: Adhan & Prayer Times Settings (إعدادات الأذان ومواقيت الصلاة)
         SettingsExpandableSectionCard(
             title = "🕌 إعدادات الأذان ومواقيت الصلاة والموقع",
