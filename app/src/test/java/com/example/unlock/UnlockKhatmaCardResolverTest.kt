@@ -1,5 +1,7 @@
 package com.example.unlock
 
+import com.example.data.local.LocalKhatmaStorage
+import com.example.data.model.KhatmaTrack
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -214,5 +216,90 @@ class UnlockKhatmaCardResolverTest {
         assertEquals(1, prevFatiha.surahNumber)
         assertEquals(1, prevFatiha.startAyahNumber)
         assertTrue(prevFatiha.isFullShortSurah)
+    }
+
+    @Test
+    fun samePageSurahBoundary_anNur24_64_to_alFurqan25_1_to_25_2_neverLoops() {
+        val surahs = listOf(
+            makeSurah(24, "النور", 64, 359),
+            makeSurah(25, "الفرقان", 77, 359)
+        )
+
+        // Saved checkpoint at An-Nur 24:64 (page 359)
+        var track = KhatmaTrack(
+            trackId = "main",
+            trackName = "الختمة الرئيسية",
+            currentSurah = "النور",
+            currentAyah = 64,
+            currentPage = 359,
+            khatmahProgressPage = 359,
+            khatmahProgressSurah = "النور",
+            khatmahProgressAyah = 64
+        )
+
+        // Unlock #1 shows Al-Furqan 25:1 (page 359)
+        val card25_1 = UnlockKhatmaCardResolver.resolveNextUnreadCard(
+            surahs = surahs,
+            lastReadSurahNumber = 24,
+            lastReadAyahNumber = 64,
+            hasReadProgress = true
+        )
+        assertEquals(25, card25_1.surahNumber)
+        assertEquals(1, card25_1.startAyahNumber)
+        assertEquals(1, card25_1.endAyahNumber)
+        assertEquals(359, card25_1.endPageNumber)
+
+        // User presses "تمت القراءة" on 25:1 (page 359)
+        track = LocalKhatmaStorage.applyForwardOnlyProgress(
+            existing = track,
+            surah = card25_1.surahNameAr,
+            ayah = card25_1.endAyahNumber,
+            page = card25_1.endPageNumber
+        )
+        assertEquals("الفرقان", track.authoritativeSurah)
+        assertEquals(1, track.authoritativeAyah)
+        assertEquals(359, track.authoritativePage)
+
+        // Unlock #2 MUST show Al-Furqan 25:2 (page 359) — NEVER 25:1 again
+        val card25_2 = UnlockKhatmaCardResolver.resolveNextUnreadCard(
+            surahs = surahs,
+            lastReadSurahNumber = 25,
+            lastReadAyahNumber = track.authoritativeAyah,
+            hasReadProgress = true
+        )
+        assertEquals(25, card25_2.surahNumber)
+        assertEquals(2, card25_2.startAyahNumber)
+        assertEquals(2, card25_2.endAyahNumber)
+        assertEquals(359, card25_2.endPageNumber)
+
+        // User presses "تمت القراءة" on 25:2 (page 359)
+        track = LocalKhatmaStorage.applyForwardOnlyProgress(
+            existing = track,
+            surah = card25_2.surahNameAr,
+            ayah = card25_2.endAyahNumber,
+            page = card25_2.endPageNumber
+        )
+        assertEquals("الفرقان", track.authoritativeSurah)
+        assertEquals(2, track.authoritativeAyah)
+        assertEquals(359, track.authoritativePage)
+
+        // Backward regression guard on same page (25:2 -> 24:64 and 25:2 -> 25:1 must NOT regress)
+        val afterBackwardSurah = LocalKhatmaStorage.applyForwardOnlyProgress(
+            existing = track,
+            surah = "النور",
+            ayah = 64,
+            page = 359
+        )
+        assertEquals("الفرقان", afterBackwardSurah.authoritativeSurah)
+        assertEquals(2, afterBackwardSurah.authoritativeAyah)
+
+        val afterBackwardAyah = LocalKhatmaStorage.applyForwardOnlyProgress(
+            existing = track,
+            surah = "الفرقان",
+            ayah = 1,
+            page = 359
+        )
+        assertEquals("الفرقان", afterBackwardAyah.authoritativeSurah)
+        assertEquals(2, afterBackwardAyah.authoritativeAyah)
     }
 }

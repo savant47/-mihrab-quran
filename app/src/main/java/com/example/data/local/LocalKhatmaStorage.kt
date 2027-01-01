@@ -25,6 +25,7 @@ import org.json.JSONObject
 class LocalKhatmaStorage private constructor(context: Context) {
 
     private val appContext: Context = context.applicationContext
+    private val storageLock = Any()
     private val prefs: SharedPreferences = appContext.getSharedPreferences(
         PREFS_NAME,
         Context.MODE_PRIVATE
@@ -64,10 +65,12 @@ class LocalKhatmaStorage private constructor(context: Context) {
      * Prevents stale in-memory cache reads/overwrites between UnlockAyahOverlayService and MainActivity.
      */
     fun reloadFromDisk(): List<KhatmaTrack> {
-        val freshTracks = loadTracks()
-        _tracksFlow.value = freshTracks
-        _guestUserFlow.value = loadGuestUser()
-        return freshTracks
+        return synchronized(storageLock) {
+            val freshTracks = loadTracks()
+            _tracksFlow.value = freshTracks
+            _guestUserFlow.value = loadGuestUser()
+            freshTracks
+        }
     }
 
     private val _guestUserFlow = MutableStateFlow(loadGuestUser())
@@ -133,6 +136,16 @@ class LocalKhatmaStorage private constructor(context: Context) {
                 existing.khatmahProgressPage.coerceIn(1, QuranDataHelper.TOTAL_PAGES)
             }
 
+            val isForwardByPosition = QuranDataHelper.isPositionForward(
+                newSurah = safeSurah,
+                newAyah = safeAyah,
+                newPage = clampedPage,
+                prevSurah = existing.khatmahProgressSurah.ifBlank { existing.currentSurah },
+                prevAyah = existing.khatmahProgressAyah.coerceAtLeast(1),
+                prevPage = prevKhatmahPage,
+                allowEqual = false
+            )
+
             return if (existing.isCompleted) {
                 // Already completed: keep locked at 100% regardless of browsing page
                 existing.copy(
@@ -162,17 +175,20 @@ class LocalKhatmaStorage private constructor(context: Context) {
                     isCompleted = newlyCompleted,
                     completedKhatmahsCount = nextCompletedCount
                 )
-            } else if (clampedPage == prevKhatmahPage && safeAyah > existing.khatmahProgressAyah) {
-                // Same page, advancing to a later ayah: update Khatmah ayah marker forward
+            } else if (isForwardByPosition) {
+                // Same page (or surah rollover sharing a page like 24:64 -> 25:1 on page 359):
+                // Advance using (surahNumber, ayahNumber) as the Single Source of Truth while never regressing page.
+                val nextProgressPage = maxOf(prevKhatmahPage, clampedPage)
                 existing.copy(
                     currentSurah = safeSurah,
                     currentAyah = safeAyah,
-                    currentPage = clampedPage,
+                    currentPage = nextProgressPage,
+                    khatmahProgressPage = nextProgressPage,
                     khatmahProgressSurah = safeSurah,
                     khatmahProgressAyah = safeAyah
                 )
             } else {
-                // Browsing backward or earlier ayah: NEVER regress Khatmah or stop-point
+                // Browsing backward or earlier (surah, ayah): NEVER regress Khatmah or stop-point
                 existing
             }
         }
@@ -741,50 +757,52 @@ class LocalKhatmaStorage private constructor(context: Context) {
         page: Int,
         commitSync: Boolean
     ): KhatmaTrack? {
-        val clampedPage = page.coerceIn(1, QuranDataHelper.TOTAL_PAGES)
-        val safeAyah = ayah.coerceAtLeast(1)
+        return synchronized(storageLock) {
+            val clampedPage = page.coerceIn(1, QuranDataHelper.TOTAL_PAGES)
+            val safeAyah = ayah.coerceAtLeast(1)
 
-        val currentTracks = (if (commitSync) reloadFromDisk() else _tracksFlow.value).toMutableList()
-        val activeIndex = currentTracks.indexOfFirst { it.trackId == trackId }
-        var updatedTrack: KhatmaTrack? = null
-        if (activeIndex >= 0) {
-            val existing = currentTracks[activeIndex]
-            if (existing.isFixedSurahWerd) {
-                // Keep Fixed Surah Werd anchored to its starting Surah & Page
-                return existing
+            val currentTracks = (if (commitSync) reloadFromDisk() else _tracksFlow.value).toMutableList()
+            val activeIndex = currentTracks.indexOfFirst { it.trackId == trackId }
+            var updatedTrack: KhatmaTrack? = null
+            if (activeIndex >= 0) {
+                val existing = currentTracks[activeIndex]
+                if (existing.isFixedSurahWerd) {
+                    // Keep Fixed Surah Werd anchored to its starting Surah & Page
+                    return@synchronized existing
+                }
+                val updated = applyForwardOnlyProgress(existing, surah, safeAyah, clampedPage)
+                updatedTrack = updated
+                currentTracks[activeIndex] = updated
+                val saved = saveTracks(currentTracks, commitSync = commitSync)
+                if (commitSync && !saved) {
+                    throw IllegalStateException("فشل حفظ تقدم الختمة الرئيسية على القرص")
+                }
             }
-            val updated = applyForwardOnlyProgress(existing, surah, safeAyah, clampedPage)
-            updatedTrack = updated
-            currentTracks[activeIndex] = updated
-            val saved = saveTracks(currentTracks, commitSync = commitSync)
-            if (commitSync && !saved) {
-                throw IllegalStateException("فشل حفظ تقدم الختمة الرئيسية على القرص")
+
+            val authSurah = updatedTrack?.authoritativeSurah ?: surah
+            val authAyah = updatedTrack?.authoritativeAyah ?: safeAyah
+            val authPage = updatedTrack?.authoritativePage ?: clampedPage
+
+            syncTrackToQuranReaderPrefs(trackId, authSurah, authAyah, authPage, commitSync = commitSync)
+
+            val currentUser = _guestUserFlow.value
+            val effectiveRub = updatedTrack?.completedRubCount ?: currentUser.completedRubCount
+            val effectivePct = updatedTrack?.progressPercentage ?: currentUser.progressPercentage
+            val userSaved = saveGuestUser(
+                currentUser.copy(
+                    currentSurah = authSurah,
+                    currentAyah = authAyah,
+                    currentPage = authPage,
+                    completedRubCount = effectiveRub,
+                    progressPercentage = effectivePct
+                ),
+                commitSync = commitSync
+            )
+            if (commitSync && !userSaved) {
+                throw IllegalStateException("فشل تحديث ملف القارئ بعد حفظ التقدم")
             }
+            updatedTrack
         }
-
-        val authSurah = updatedTrack?.authoritativeSurah ?: surah
-        val authAyah = updatedTrack?.authoritativeAyah ?: safeAyah
-        val authPage = updatedTrack?.authoritativePage ?: clampedPage
-
-        syncTrackToQuranReaderPrefs(trackId, authSurah, authAyah, authPage, commitSync = commitSync)
-
-        val currentUser = _guestUserFlow.value
-        val effectiveRub = updatedTrack?.completedRubCount ?: currentUser.completedRubCount
-        val effectivePct = updatedTrack?.progressPercentage ?: currentUser.progressPercentage
-        val userSaved = saveGuestUser(
-            currentUser.copy(
-                currentSurah = authSurah,
-                currentAyah = authAyah,
-                currentPage = authPage,
-                completedRubCount = effectiveRub,
-                progressPercentage = effectivePct
-            ),
-            commitSync = commitSync
-        )
-        if (commitSync && !userSaved) {
-            throw IllegalStateException("فشل تحديث ملف القارئ بعد حفظ التقدم")
-        }
-        return updatedTrack
     }
 
     /**

@@ -146,6 +146,64 @@ object QuranDataHelper {
         return surahs.find { it.nameArabic == name } ?: surahs.first()
     }
 
+    /**
+     * Resolves a surah number (1..114) from its Arabic name without silently falling back
+     * to Surah Al-Fatiha (1). Trims whitespace and ignores an optional leading "سورة ".
+     */
+    fun getSurahNumberOrNull(name: String): Int? {
+        val cleaned = name.trim()
+            .removePrefix("سورة")
+            .trim()
+        if (cleaned.isEmpty()) return null
+        return surahs.firstOrNull { it.nameArabic.trim() == cleaned }?.number
+    }
+
+    /**
+     * Compares two (surahNumber, ayahNumber) positions.
+     * Returns negative if A < B, 0 if A == B, positive if A > B.
+     */
+    fun compareSurahAyah(
+        surahNumberA: Int,
+        ayahA: Int,
+        surahNumberB: Int,
+        ayahB: Int
+    ): Int {
+        return when {
+            surahNumberA != surahNumberB -> surahNumberA.compareTo(surahNumberB)
+            else -> ayahA.coerceAtLeast(1).compareTo(ayahB.coerceAtLeast(1))
+        }
+    }
+
+    /**
+     * Compares two positions using (surahNumber, ayahNumber) as the Single Source of Truth.
+     * Falls back to page comparison only if either surah name cannot be resolved.
+     */
+    fun isPositionForward(
+        newSurah: String,
+        newAyah: Int,
+        newPage: Int,
+        prevSurah: String,
+        prevAyah: Int,
+        prevPage: Int,
+        allowEqual: Boolean = false
+    ): Boolean {
+        val newSurahNum = getSurahNumberOrNull(newSurah)
+        val prevSurahNum = getSurahNumberOrNull(prevSurah)
+        return if (newSurahNum != null && prevSurahNum != null) {
+            val cmp = compareSurahAyah(newSurahNum, newAyah, prevSurahNum, prevAyah)
+            if (allowEqual) cmp >= 0 else cmp > 0
+        } else {
+            val safeNewAyah = newAyah.coerceAtLeast(1)
+            val safePrevAyah = prevAyah.coerceAtLeast(1)
+            when {
+                newPage > prevPage -> true
+                newPage < prevPage -> false
+                allowEqual -> safeNewAyah >= safePrevAyah
+                else -> safeNewAyah > safePrevAyah
+            }
+        }
+    }
+
     fun pageToRub(page: Int): Int {
         val clampedPage = page.coerceIn(1, TOTAL_PAGES)
         return ((clampedPage - 1) * (TOTAL_RUBS.toDouble() / TOTAL_PAGES.toDouble())).toInt().coerceIn(0, TOTAL_RUBS)

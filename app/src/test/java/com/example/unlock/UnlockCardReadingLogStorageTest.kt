@@ -1,6 +1,7 @@
 package com.example.unlock
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -197,5 +198,55 @@ class UnlockCardReadingLogStorageTest {
         assertTrue(groups[2].sessions.isEmpty())
         assertEquals(17, groups[2].total.ayahsCount)
         assertEquals(17, groups[2].total.sessionsCount)
+    }
+
+    @Test
+    fun duplicateGuard_skipsSameAyahWithoutPreviousButton_andAllowsWhenExplicitlyAllowed() {
+        val first = UnlockCardReadingSession(
+            timestampMillis = 1_700_000_001_000L,
+            dateKey = "2027-01-01",
+            startSurah = 25,
+            startAyah = 1,
+            endSurah = 25,
+            endAyah = 1,
+            startSurahName = "الفرقان",
+            endSurahName = "الفرقان",
+            ayahCount = 1,
+            startPage = 359,
+            endPage = 359,
+            sourceLabel = "فتح القفل"
+        )
+        val duplicate = first.copy(timestampMillis = 1_700_000_060_000L)
+
+        var snapshot = UnlockCardReadingLogSnapshot()
+        val (afterFirst, firstSkipped) = UnlockCardReadingLogStorage.appendSessionToSnapshotGuarded(
+            snapshot = snapshot,
+            session = first,
+            skipIfDuplicateOfLast = true
+        )
+        assertFalse(firstSkipped)
+        snapshot = afterFirst
+        assertEquals(1, snapshot.todayStats("2027-01-01").ayahsCount)
+        assertEquals(1, snapshot.sessions.size)
+
+        // Second identical save without "السابقة" must be skipped
+        val (afterDup, dupSkipped) = UnlockCardReadingLogStorage.appendSessionToSnapshotGuarded(
+            snapshot = snapshot,
+            session = duplicate,
+            skipIfDuplicateOfLast = true
+        )
+        assertTrue(dupSkipped)
+        assertEquals(1, afterDup.todayStats("2027-01-01").ayahsCount)
+        assertEquals(1, afterDup.sessions.size)
+
+        // When user explicitly navigated with "السابقة" (skipIfDuplicateOfLast = false), it is allowed
+        val (afterAllowed, allowedSkipped) = UnlockCardReadingLogStorage.appendSessionToSnapshotGuarded(
+            snapshot = afterDup,
+            session = duplicate,
+            skipIfDuplicateOfLast = false
+        )
+        assertFalse(allowedSkipped)
+        assertEquals(2, afterAllowed.todayStats("2027-01-01").ayahsCount)
+        assertEquals(2, afterAllowed.sessions.size)
     }
 }

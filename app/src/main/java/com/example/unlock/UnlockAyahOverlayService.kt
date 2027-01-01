@@ -56,6 +56,16 @@ import kotlinx.coroutines.withContext
 
 class UnlockAyahOverlayService : Service() {
 
+    private data class OverlaySaveSummary(
+        val verifiedSurahNum: Int,
+        val verifiedAyah: Int,
+        val verifiedPage: Int,
+        val nextPos: Pair<Int, Int>?,
+        val recordedCount: Int,
+        val todayAyahs: Int,
+        val wasDuplicateSkipped: Boolean
+    )
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var windowManager: WindowManager? = null
     private var overlayView: View? = null
@@ -70,6 +80,7 @@ class UnlockAyahOverlayService : Service() {
     private var sessionEndPage: Int = 1
     private var currentSourceLabel: String = "فتح القفل"
     private var didNavigateByButton: Boolean = false
+    private var usedPreviousButton: Boolean = false
     private var cachedSurahs: List<ResolverSurah> = emptyList()
     private var isUnlockReceiverRegistered = false
     private var playbackObserverJob: Job? = null
@@ -264,7 +275,8 @@ class UnlockAyahOverlayService : Service() {
         }
 
         serviceScope.launch {
-            val initialCard = withContext(Dispatchers.IO) {
+            val sourceLabel = if (forcePreview) "معاينة" else "فتح القفل"
+            val loadOutcome = withContext(Dispatchers.IO) {
                 val surahs = loadResolverSurahs()
                 cachedSurahs = surahs
                 val storage = LocalKhatmaStorage.getInstance(this@UnlockAyahOverlayService)
@@ -274,25 +286,35 @@ class UnlockAyahOverlayService : Service() {
 
                 val surahName = mainTrack?.authoritativeSurah ?: "الفاتحة"
                 val ayahNum = (mainTrack?.authoritativeAyah ?: 1).coerceAtLeast(1)
+                val authPage = mainTrack?.authoritativePage ?: 1
                 val matchedSurah = surahs.firstOrNull {
                     it.nameAr.trim() == surahName.trim()
                 } ?: surahs.firstOrNull()
+                val matchedSurahNumber = matchedSurah?.number ?: 1
 
                 val hasReadProgress = mainTrack != null && (
                     mainTrack.khatmahProgressPage > 1 ||
                         mainTrack.khatmahProgressAyah > 1 ||
+                        matchedSurahNumber > 1 ||
                         mainTrack.completedRubCount > 0 ||
                         mainTrack.completedKhatmahsCount > 0
                     )
 
+                AppDiagnosticLogger.logEvent(
+                    category = "OVERLAY",
+                    title = "تحميل موضع الختمة قبل بناء البطاقة",
+                    details = "loaded_from_storage=${matchedSurahNumber}:${ayahNum} • surah=$surahName • page=$authPage • hasProgress=$hasReadProgress • source=SharedPreferences"
+                )
+
                 UnlockKhatmaCardResolver.resolveNextUnreadCard(
                     surahs = surahs,
-                    lastReadSurahNumber = matchedSurah?.number ?: 1,
+                    lastReadSurahNumber = matchedSurahNumber,
                     lastReadAyahNumber = ayahNum,
                     hasReadProgress = hasReadProgress,
                     isCompleted = mainTrack?.isCompleted == true
                 )
             }
+            val initialCard = loadOutcome
 
             currentCard = initialCard
             sessionStartSurah = initialCard.surahNumber
@@ -303,12 +325,13 @@ class UnlockAyahOverlayService : Service() {
             sessionEndSurahName = initialCard.surahNameAr
             sessionStartPage = initialCard.startPageNumber
             sessionEndPage = initialCard.endPageNumber
-            currentSourceLabel = if (forcePreview) "معاينة" else "فتح القفل"
+            currentSourceLabel = sourceLabel
             didNavigateByButton = false
+            usedPreviousButton = false
             AppDiagnosticLogger.logEvent(
                 category = "OVERLAY",
                 title = "عرض بطاقة فتح الشاشة: سورة ${initialCard.surahNameAr} (${initialCard.surahNumber}:${initialCard.startAyahNumber}..${initialCard.endAyahNumber})",
-                details = currentSourceLabel
+                details = "$currentSourceLabel • page=${initialCard.startPageNumber}"
             )
             attachOverlayView(initialCard)
             if (!forcePreview) {
@@ -774,6 +797,7 @@ class UnlockAyahOverlayService : Service() {
                 }
                 currentCard = prev
                 didNavigateByButton = true
+                usedPreviousButton = true
                 val isBeforeStart = prev.surahNumber < sessionStartSurah ||
                     (prev.surahNumber == sessionStartSurah && prev.startAyahNumber < sessionStartAyah)
                 if (isBeforeStart) {
@@ -870,6 +894,35 @@ class UnlockAyahOverlayService : Service() {
                                 page = shown.endPageNumber
                             )
                             val surahs = cachedSurahs.ifEmpty { loadResolverSurahs().also { cachedSurahs = it } }
+                            // Read back directly from persistent storage immediately after commit to verify
+                            val verifiedTracks = storage.reloadFromDisk()
+                            val verifiedMain = verifiedTracks.firstOrNull { it.trackId == "main" }
+                                ?: verifiedTracks.firstOrNull()
+                            val verifiedSurahName = verifiedMain?.authoritativeSurah ?: shown.surahNameAr
+                            val verifiedSurahNum = surahs.firstOrNull {
+                                it.nameAr.trim() == verifiedSurahName.trim()
+                            }?.number ?: shown.surahNumber
+                            val verifiedAyah = verifiedMain?.authoritativeAyah ?: shown.endAyahNumber
+                            val verifiedPage = verifiedMain?.authoritativePage ?: shown.endPageNumber
+                            val verifiedNextPos = UnlockKhatmaCardResolver.computeNextUnreadPosition(
+                                surahs,
+                                shown.copy(
+                                    surahNumber = verifiedSurahNum,
+                                    surahNameAr = verifiedSurahName,
+                                    endAyahNumber = verifiedAyah,
+                                    endPageNumber = verifiedPage
+                                )
+                            )
+
+                            val didPersistAdvance = verifiedSurahNum == shown.surahNumber &&
+                                verifiedAyah == shown.endAyahNumber
+                            if (!didPersistAdvance && !usedPreviousButton) {
+                                AppDiagnosticLogger.logError(
+                                    source = "OVERLAY",
+                                    error = "تحذير: موضع التخزين بعد الحفظ (${verifiedSurahNum}:${verifiedAyah} ص ${verifiedPage}) لم يطابق الآية المطلوبة (${shown.surahNumber}:${shown.endAyahNumber} ص ${shown.endPageNumber})"
+                                )
+                            }
+
                             val verseCounts = surahs.associate { it.number to it.versesCount.coerceAtLeast(it.verses.size) }
                             val isEndBeforeStart = shown.surahNumber < sessionStartSurah ||
                                 (shown.surahNumber == sessionStartSurah && shown.endAyahNumber < sessionStartAyah)
@@ -882,7 +935,7 @@ class UnlockAyahOverlayService : Service() {
                             } else {
                                 currentSourceLabel
                             }
-                            val updatedLog = UnlockCardReadingLogStorage.recordSessionSynchronously(
+                            val (updatedLog, wasDuplicateSkipped) = UnlockCardReadingLogStorage.recordSessionWithGuardSynchronously(
                                 context = this@UnlockAyahOverlayService,
                                 startSurah = logStartSurah,
                                 startAyah = logStartAyah,
@@ -893,30 +946,46 @@ class UnlockAyahOverlayService : Service() {
                                 surahVerseCounts = verseCounts,
                                 startPage = logStartPage,
                                 endPage = shown.endPageNumber,
-                                sourceLabel = logSource
+                                sourceLabel = logSource,
+                                skipIfDuplicateOfLast = !usedPreviousButton
                             )
+                            if (wasDuplicateSkipped) {
+                                AppDiagnosticLogger.logError(
+                                    source = "OVERLAY",
+                                    error = "تحذير Duplicate Guard: تم منع تكرار تسجيل نفس الآية (${logStartSurah}:${logStartAyah}..${shown.surahNumber}:${shown.endAyahNumber}) في سجل الكروت دون استخدام زر «السابقة»"
+                                )
+                            }
                             val todayKey = UnlockCardReadingLogStorage.currentDateKey()
                             val todayAyahs = updatedLog.todayStats(todayKey).ayahsCount
-                            val recordedCount = updatedLog.sessions.firstOrNull()?.ayahCount ?: 1
-                            Triple(
-                                UnlockKhatmaCardResolver.computeNextUnreadPosition(surahs, shown),
-                                recordedCount,
-                                todayAyahs
+                            val recordedCount = if (wasDuplicateSkipped) 0 else (updatedLog.sessions.firstOrNull()?.ayahCount ?: 1)
+                            OverlaySaveSummary(
+                                verifiedSurahNum = verifiedSurahNum,
+                                verifiedAyah = verifiedAyah,
+                                verifiedPage = verifiedPage,
+                                nextPos = verifiedNextPos,
+                                recordedCount = recordedCount,
+                                todayAyahs = todayAyahs,
+                                wasDuplicateSkipped = wasDuplicateSkipped
                             )
                         }
                     }
 
-                    saveResult.onSuccess { (nextPos, recordedCount, todayAyahs) ->
-                        val nextLabel = if (nextPos != null) "${nextPos.first}:${nextPos.second}" else "تمت الختمة"
+                    saveResult.onSuccess { summary ->
+                        val nextLabel = if (summary.nextPos != null) {
+                            "${summary.nextPos.first}:${summary.nextPos.second}"
+                        } else {
+                            "تمت الختمة"
+                        }
+                        val dupNote = if (summary.wasDuplicateSkipped) " • duplicate_skipped=true" else ""
                         AppDiagnosticLogger.logEvent(
                             category = "OVERLAY",
                             title = "حفظ تقدم الختمة الرئيسية: سورة ${shown.surahNameAr} (${shown.surahNumber}:${shown.endAyahNumber}) -> التالي $nextLabel",
-                            details = "صفحة ${shown.endPageNumber} • جلسة الكروت: +$recordedCount آية • اليوم: $todayAyahs آية"
+                            details = "saved_in_storage=${summary.verifiedSurahNum}:${summary.verifiedAyah} • page=${summary.verifiedPage} • جلسة الكروت: +${summary.recordedCount} آية • اليوم: ${summary.todayAyahs} آية$dupNote"
                         )
                         UnlockAyahPreferences.markShownOrDismissedNow(this@UnlockAyahOverlayService)
                         Toast.makeText(
                             this@UnlockAyahOverlayService,
-                            "تم حفظ التقدم • آيات اليوم من الكروت: $todayAyahs آية",
+                            "تم حفظ التقدم • آيات اليوم من الكروت: ${summary.todayAyahs} آية",
                             Toast.LENGTH_SHORT
                         ).show()
                         dismissOverlay(updateCooldown = false)

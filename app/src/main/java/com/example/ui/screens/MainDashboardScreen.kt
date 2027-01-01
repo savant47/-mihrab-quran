@@ -1213,9 +1213,14 @@ fun MainDashboardScreen(
                         onToggleFullScreen = { full -> isMushafFullScreen = full },
                         onAutoSaveStopBookmark = { surah, ayah, page ->
                             if (!activeTrack.isFixedSurahWerd) {
-                                val isForward = !activeTrack.isCompleted && (
-                                    page > activeTrack.khatmahProgressPage ||
-                                        (page == activeTrack.khatmahProgressPage && ayah > activeTrack.khatmahProgressAyah)
+                                val isForward = !activeTrack.isCompleted && QuranDataHelper.isPositionForward(
+                                    newSurah = surah,
+                                    newAyah = ayah,
+                                    newPage = page,
+                                    prevSurah = activeTrack.authoritativeSurah,
+                                    prevAyah = activeTrack.khatmahProgressAyah,
+                                    prevPage = activeTrack.khatmahProgressPage,
+                                    allowEqual = false
                                 )
                                 if (isForward) {
                                     quranTargetPage = page
@@ -1239,9 +1244,14 @@ fun MainDashboardScreen(
                             val baseKhatmahPage = if (activeTrack.isCompleted) 604 else activeTrack.khatmahProgressPage
                             onLogProgress(surah, ayah, page, (page - baseKhatmahPage).coerceAtLeast(1))
                             if (!activeTrack.isFixedSurahWerd) {
-                                val isForward = !activeTrack.isCompleted && (
-                                    page > activeTrack.khatmahProgressPage ||
-                                        (page == activeTrack.khatmahProgressPage && ayah >= activeTrack.khatmahProgressAyah)
+                                val isForward = !activeTrack.isCompleted && QuranDataHelper.isPositionForward(
+                                    newSurah = surah,
+                                    newAyah = ayah,
+                                    newPage = page,
+                                    prevSurah = activeTrack.authoritativeSurah,
+                                    prevAyah = activeTrack.khatmahProgressAyah,
+                                    prevPage = activeTrack.khatmahProgressPage,
+                                    allowEqual = true
                                 )
                                 if (isForward) {
                                     quranTargetPage = page
@@ -1407,9 +1417,14 @@ fun MainDashboardScreen(
             onSubmit = { surah, ayah, page, pagesRead ->
                 val clampedPage = page.coerceIn(1, 604)
                 val safeAyah = ayah.coerceAtLeast(1)
-                val isForward = !activeTrack.isFixedSurahWerd && !activeTrack.isCompleted && (
-                    clampedPage > activeTrack.khatmahProgressPage ||
-                        (clampedPage == activeTrack.khatmahProgressPage && safeAyah >= activeTrack.khatmahProgressAyah)
+                val isForward = !activeTrack.isFixedSurahWerd && !activeTrack.isCompleted && QuranDataHelper.isPositionForward(
+                    newSurah = surah,
+                    newAyah = safeAyah,
+                    newPage = clampedPage,
+                    prevSurah = activeTrack.authoritativeSurah,
+                    prevAyah = activeTrack.khatmahProgressAyah,
+                    prevPage = activeTrack.khatmahProgressPage,
+                    allowEqual = true
                 )
                 if (isForward) {
                     quranTargetPage = clampedPage

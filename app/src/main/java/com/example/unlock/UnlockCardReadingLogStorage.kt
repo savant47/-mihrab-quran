@@ -181,6 +181,41 @@ object UnlockCardReadingLogStorage {
     }
 
     /**
+     * Checks whether [candidate] represents the exact same ayah/range as the most recently
+     * recorded session ([lastSession]). Used by the Loop/Duplicate Guard to prevent silently
+     * recording the same ayah repeatedly when the user did not press "السابقة".
+     */
+    fun isDuplicateOfLastSession(
+        lastSession: UnlockCardReadingSession?,
+        candidate: UnlockCardReadingSession
+    ): Boolean {
+        if (lastSession == null) return false
+        return lastSession.startSurah == candidate.startSurah &&
+            lastSession.startAyah == candidate.startAyah &&
+            lastSession.endSurah == candidate.endSurah &&
+            lastSession.endAyah == candidate.endAyah
+    }
+
+    /**
+     * Pure snapshot transition used by both runtime storage and JVM unit tests.
+     * - When [skipIfDuplicateOfLast] is true and [session] matches the latest saved session,
+     *   returns the unchanged snapshot (Pair<snapshot, wasSkipped=true>).
+     */
+    fun appendSessionToSnapshotGuarded(
+        snapshot: UnlockCardReadingLogSnapshot,
+        session: UnlockCardReadingSession,
+        skipIfDuplicateOfLast: Boolean,
+        maxSessions: Int = MAX_SESSIONS,
+        maxDailyDays: Int = MAX_DAILY_DAYS
+    ): Pair<UnlockCardReadingLogSnapshot, Boolean> {
+        val lastSession = snapshot.sessions.maxByOrNull { it.timestampMillis }
+        if (skipIfDuplicateOfLast && isDuplicateOfLastSession(lastSession, session)) {
+            return snapshot to true
+        }
+        return appendSessionToSnapshot(snapshot, session, maxSessions, maxDailyDays) to false
+    }
+
+    /**
      * Pure snapshot transition used by both runtime storage and JVM unit tests.
      * - Keeps latest [maxSessions] session entries (newest first).
      * - Keeps latest [maxDailyDays] daily totals entries.
@@ -255,6 +290,42 @@ object UnlockCardReadingLogStorage {
         sourceLabel: String = "",
         timestampMillis: Long = System.currentTimeMillis()
     ): UnlockCardReadingLogSnapshot {
+        return recordSessionWithGuardSynchronously(
+            context = context,
+            startSurah = startSurah,
+            startAyah = startAyah,
+            startSurahName = startSurahName,
+            endSurah = endSurah,
+            endAyah = endAyah,
+            endSurahName = endSurahName,
+            surahVerseCounts = surahVerseCounts,
+            startPage = startPage,
+            endPage = endPage,
+            sourceLabel = sourceLabel,
+            skipIfDuplicateOfLast = false,
+            timestampMillis = timestampMillis
+        ).first
+    }
+
+    /**
+     * Synchronously records a reading session into persistent SharedPreferences.
+     * Returns Pair(updatedSnapshot, wasDuplicateSkipped).
+     */
+    fun recordSessionWithGuardSynchronously(
+        context: Context,
+        startSurah: Int,
+        startAyah: Int,
+        startSurahName: String,
+        endSurah: Int,
+        endAyah: Int,
+        endSurahName: String,
+        surahVerseCounts: Map<Int, Int>,
+        startPage: Int = 0,
+        endPage: Int = 0,
+        sourceLabel: String = "",
+        skipIfDuplicateOfLast: Boolean = true,
+        timestampMillis: Long = System.currentTimeMillis()
+    ): Pair<UnlockCardReadingLogSnapshot, Boolean> {
         val appCtx = context.applicationContext
         val count = countAyahsInRange(startSurah, startAyah, endSurah, endAyah, surahVerseCounts)
         val entry = UnlockCardReadingSession(
@@ -273,11 +344,17 @@ object UnlockCardReadingLogStorage {
         )
         synchronized(lock) {
             val current = readFromPrefs(appCtx)
-            val updated = appendSessionToSnapshot(current, entry)
-            writeToPrefsSynchronously(appCtx, updated)
+            val (updated, skipped) = appendSessionToSnapshotGuarded(
+                snapshot = current,
+                session = entry,
+                skipIfDuplicateOfLast = skipIfDuplicateOfLast
+            )
+            if (!skipped) {
+                writeToPrefsSynchronously(appCtx, updated)
+            }
             _snapshotFlow.value = updated
             isInitialized = true
-            return updated
+            return updated to skipped
         }
     }
 
