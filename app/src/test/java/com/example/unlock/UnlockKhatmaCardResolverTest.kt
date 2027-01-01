@@ -174,4 +174,45 @@ class UnlockKhatmaCardResolverTest {
         assertEquals(expectedMarker, card.verseSegments.first().markerGlyph)
         assertFalse(card.formattedText.contains('\n'))
     }
+
+    @Test
+    fun resolvePreviousCard_handlesSameSurahCrossSurahShortSurahAndStartClamp() {
+        val surahs = listOf(
+            makeSurah(1, "الفاتحة", 7, 1),
+            makeSurah(2, "البقرة", 5, 2),
+            makeSurah(23, "المؤمنون", 118, 342),
+            makeSurah(24, "النور", 64, 350),
+            makeSurah(111, "المسد", 5, 603),
+            makeSurah(112, "الإخلاص", 4, 604)
+        )
+
+        // Same surah backward step: 24:57 -> 24:56
+        val card24_57 = UnlockKhatmaCardResolver.resolveCard(surahs, 24, 57)
+        val prev24_56 = UnlockKhatmaCardResolver.resolvePreviousCard(surahs, card24_57)
+        assertEquals(24, prev24_56.surahNumber)
+        assertEquals(56, prev24_56.startAyahNumber)
+        assertEquals(56, prev24_56.endAyahNumber)
+
+        // Cross-surah rollover backward: 24:1 -> 23:118
+        val card24_1 = UnlockKhatmaCardResolver.resolveCard(surahs, 24, 1)
+        val prev23_118 = UnlockKhatmaCardResolver.resolvePreviousCard(surahs, card24_1)
+        assertEquals(23, prev23_118.surahNumber)
+        assertEquals(118, prev23_118.startAyahNumber)
+        assertEquals(118, prev23_118.endAyahNumber)
+
+        // Short surah backward: Al-Ikhlas (112) -> Al-Masad (111 full)
+        val ikhlas = UnlockKhatmaCardResolver.resolveCard(surahs, 112, 1)
+        val prevMasad = UnlockKhatmaCardResolver.resolvePreviousCard(surahs, ikhlas)
+        assertEquals(111, prevMasad.surahNumber)
+        assertTrue(prevMasad.isFullShortSurah)
+        assertEquals(1, prevMasad.startAyahNumber)
+        assertEquals(5, prevMasad.endAyahNumber)
+
+        // Clamping at start of Quran (1:1 stays at 1:1)
+        val fatiha = UnlockKhatmaCardResolver.resolveCard(surahs, 1, 1)
+        val prevFatiha = UnlockKhatmaCardResolver.resolvePreviousCard(surahs, fatiha)
+        assertEquals(1, prevFatiha.surahNumber)
+        assertEquals(1, prevFatiha.startAyahNumber)
+        assertTrue(prevFatiha.isFullShortSurah)
+    }
 }

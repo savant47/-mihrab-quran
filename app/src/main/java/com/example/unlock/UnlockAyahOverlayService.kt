@@ -66,6 +66,10 @@ class UnlockAyahOverlayService : Service() {
     private var sessionEndSurah: Int = 1
     private var sessionEndAyah: Int = 1
     private var sessionEndSurahName: String = "الفاتحة"
+    private var sessionStartPage: Int = 1
+    private var sessionEndPage: Int = 1
+    private var currentSourceLabel: String = "فتح القفل"
+    private var didNavigateByButton: Boolean = false
     private var cachedSurahs: List<ResolverSurah> = emptyList()
     private var isUnlockReceiverRegistered = false
     private var playbackObserverJob: Job? = null
@@ -297,10 +301,14 @@ class UnlockAyahOverlayService : Service() {
             sessionEndSurah = initialCard.surahNumber
             sessionEndAyah = initialCard.endAyahNumber
             sessionEndSurahName = initialCard.surahNameAr
+            sessionStartPage = initialCard.startPageNumber
+            sessionEndPage = initialCard.endPageNumber
+            currentSourceLabel = if (forcePreview) "معاينة" else "فتح القفل"
+            didNavigateByButton = false
             AppDiagnosticLogger.logEvent(
                 category = "OVERLAY",
                 title = "عرض بطاقة فتح الشاشة: سورة ${initialCard.surahNameAr} (${initialCard.surahNumber}:${initialCard.startAyahNumber}..${initialCard.endAyahNumber})",
-                details = if (forcePreview) "معاينة" else "فتح القفل"
+                details = currentSourceLabel
             )
             attachOverlayView(initialCard)
             if (!forcePreview) {
@@ -392,7 +400,7 @@ class UnlockAyahOverlayService : Service() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setPadding(dp(16), dp(12), dp(16), dp(14))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#FDF8EC"))
                 cornerRadius = dp(18).toFloat()
@@ -456,14 +464,15 @@ class UnlockAyahOverlayService : Service() {
         headerTextCol.addView(titleView)
         headerTextCol.addView(subtitleView)
 
-        val nextAyahBtn = TextView(this).apply {
-            text = "التالية ←"
-            textSize = 12f
+        val prevAyahBtn = TextView(this).apply {
+            val isAtStart = card.surahNumber == 1 && card.startAyahNumber == 1
+            text = "→ السابقة"
+            textSize = 11.5f
             gravity = Gravity.CENTER
-            minHeight = dp(34)
+            minHeight = dp(32)
             setTextColor(Color.parseColor("#0F5257"))
             typeface = boldFont ?: Typeface.DEFAULT_BOLD
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(9), dp(5), dp(9), dp(5))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#EBE1C9"))
                 cornerRadius = dp(16).toFloat()
@@ -473,41 +482,66 @@ class UnlockAyahOverlayService : Service() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                marginEnd = dp(4)
+                marginEnd = dp(3)
+            }
+            alpha = if (isAtStart) 0.42f else 1f
+            isEnabled = !isAtStart
+            visibility = if (card.isKhatmaCompleted) View.GONE else View.VISIBLE
+        }
+
+        val nextAyahBtn = TextView(this).apply {
+            text = "التالية ←"
+            textSize = 11.5f
+            gravity = Gravity.CENTER
+            minHeight = dp(32)
+            setTextColor(Color.parseColor("#0F5257"))
+            typeface = boldFont ?: Typeface.DEFAULT_BOLD
+            setPadding(dp(9), dp(5), dp(9), dp(5))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#EBE1C9"))
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), Color.parseColor("#88C59B27"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(3)
             }
             visibility = if (card.isKhatmaCompleted) View.GONE else View.VISIBLE
         }
 
         val playAudioBtn = TextView(this).apply {
             text = "▶"
-            textSize = 14f
+            textSize = 13f
             gravity = Gravity.CENTER
             textAlignment = View.TEXT_ALIGNMENT_CENTER
             setTextColor(Color.parseColor("#0F5257"))
             typeface = btnBoldTypeface
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#EBE1C9"))
-                cornerRadius = dp(17).toFloat()
+                cornerRadius = dp(16).toFloat()
                 setStroke(dp(1), Color.parseColor("#88C59B27"))
             }
             contentDescription = "استماع للآية"
-            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
-                marginEnd = dp(4)
+            layoutParams = LinearLayout.LayoutParams(dp(32), dp(32)).apply {
+                marginEnd = dp(3)
             }
             visibility = if (card.isKhatmaCompleted) View.GONE else View.VISIBLE
         }
 
         val closeBtn = TextView(this).apply {
             text = "×"
-            textSize = 22f
+            textSize = 21f
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#6B5B45"))
-            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(32))
             setOnClickListener { dismissOverlay(updateCooldown = true) }
         }
 
         headerRow.addView(headerTextCol)
         headerRow.addView(playAudioBtn)
+        headerRow.addView(prevAyahBtn)
         headerRow.addView(nextAyahBtn)
         headerRow.addView(closeBtn)
         root.addView(headerRow)
@@ -710,6 +744,57 @@ class UnlockAyahOverlayService : Service() {
             }
         }
 
+        val renderCardUpdate: (UnlockCardContent) -> Unit = { updated ->
+            val isAtStart = updated.surahNumber == 1 && updated.startAyahNumber == 1
+            subtitleView.text = updated.subtitleAr
+            basmalahView.visibility = if (updated.showBasmalah) View.VISIBLE else View.GONE
+            ayahView.text = buildMushafCardSpannable(updated)
+            ayahView.textSize = if (updated.isFullShortSurah) 20f else 22f
+            playAudioBtn.visibility = if (updated.isKhatmaCompleted) View.GONE else View.VISIBLE
+            prevAyahBtn.visibility = if (updated.isKhatmaCompleted) View.GONE else View.VISIBLE
+            prevAyahBtn.alpha = if (isAtStart) 0.42f else 1f
+            prevAyahBtn.isEnabled = !isAtStart
+            nextAyahBtn.visibility = if (updated.isKhatmaCompleted) View.GONE else View.VISIBLE
+            updateAudioBtnIcon()
+            bodyScroll.scrollTo(0, 0)
+            root.requestLayout()
+            try {
+                windowManager?.updateViewLayout(root, windowParams)
+            } catch (_: Exception) {
+            }
+        }
+
+        // Wire Previous-Ayah stepping button & smoothly resize window to fit new ayah
+        prevAyahBtn.setOnClickListener {
+            val active = currentCard ?: return@setOnClickListener
+            serviceScope.launch {
+                val prev = withContext(Dispatchers.IO) {
+                    val surahs = cachedSurahs.ifEmpty { loadResolverSurahs().also { cachedSurahs = it } }
+                    UnlockKhatmaCardResolver.resolvePreviousCard(surahs, active)
+                }
+                currentCard = prev
+                didNavigateByButton = true
+                val isBeforeStart = prev.surahNumber < sessionStartSurah ||
+                    (prev.surahNumber == sessionStartSurah && prev.startAyahNumber < sessionStartAyah)
+                if (isBeforeStart) {
+                    sessionStartSurah = prev.surahNumber
+                    sessionStartAyah = prev.startAyahNumber
+                    sessionStartSurahName = prev.surahNameAr
+                    sessionStartPage = prev.startPageNumber
+                }
+                sessionEndSurah = prev.surahNumber
+                sessionEndAyah = prev.endAyahNumber
+                sessionEndSurahName = prev.surahNameAr
+                sessionEndPage = prev.endPageNumber
+                AppDiagnosticLogger.logEvent(
+                    category = "OVERLAY",
+                    title = "زر السابقة: ${prev.surahNumber}:${prev.startAyahNumber}",
+                    details = "سورة ${prev.surahNameAr}"
+                )
+                renderCardUpdate(prev)
+            }
+        }
+
         // Wire Next-Ayah stepping button & smoothly resize window to fit new ayah
         nextAyahBtn.setOnClickListener {
             val active = currentCard ?: return@setOnClickListener
@@ -719,27 +804,17 @@ class UnlockAyahOverlayService : Service() {
                     UnlockKhatmaCardResolver.resolveNextCard(surahs, active)
                 }
                 currentCard = next
+                didNavigateByButton = true
                 sessionEndSurah = next.surahNumber
                 sessionEndAyah = next.endAyahNumber
                 sessionEndSurahName = next.surahNameAr
+                sessionEndPage = next.endPageNumber
                 AppDiagnosticLogger.logEvent(
                     category = "OVERLAY",
                     title = "زر التالية: ${next.surahNumber}:${next.endAyahNumber}",
                     details = "سورة ${next.surahNameAr}"
                 )
-                subtitleView.text = next.subtitleAr
-                basmalahView.visibility = if (next.showBasmalah) View.VISIBLE else View.GONE
-                ayahView.text = buildMushafCardSpannable(next)
-                ayahView.textSize = if (next.isFullShortSurah) 20f else 22f
-                playAudioBtn.visibility = if (next.isKhatmaCompleted) View.GONE else View.VISIBLE
-                nextAyahBtn.visibility = if (next.isKhatmaCompleted) View.GONE else View.VISIBLE
-                updateAudioBtnIcon()
-                bodyScroll.scrollTo(0, 0)
-                root.requestLayout()
-                try {
-                    windowManager?.updateViewLayout(root, windowParams)
-                } catch (_: Exception) {
-                }
+                renderCardUpdate(next)
             }
         }
 
@@ -796,15 +871,29 @@ class UnlockAyahOverlayService : Service() {
                             )
                             val surahs = cachedSurahs.ifEmpty { loadResolverSurahs().also { cachedSurahs = it } }
                             val verseCounts = surahs.associate { it.number to it.versesCount.coerceAtLeast(it.verses.size) }
+                            val isEndBeforeStart = shown.surahNumber < sessionStartSurah ||
+                                (shown.surahNumber == sessionStartSurah && shown.endAyahNumber < sessionStartAyah)
+                            val logStartSurah = if (isEndBeforeStart) shown.surahNumber else sessionStartSurah
+                            val logStartAyah = if (isEndBeforeStart) shown.startAyahNumber else sessionStartAyah
+                            val logStartName = if (isEndBeforeStart) shown.surahNameAr else sessionStartSurahName
+                            val logStartPage = if (isEndBeforeStart) shown.startPageNumber else sessionStartPage
+                            val logSource = if (didNavigateByButton) {
+                                "$currentSourceLabel • التنقل بالزر"
+                            } else {
+                                currentSourceLabel
+                            }
                             val updatedLog = UnlockCardReadingLogStorage.recordSessionSynchronously(
                                 context = this@UnlockAyahOverlayService,
-                                startSurah = sessionStartSurah,
-                                startAyah = sessionStartAyah,
-                                startSurahName = sessionStartSurahName,
+                                startSurah = logStartSurah,
+                                startAyah = logStartAyah,
+                                startSurahName = logStartName,
                                 endSurah = shown.surahNumber,
                                 endAyah = shown.endAyahNumber,
                                 endSurahName = shown.surahNameAr,
-                                surahVerseCounts = verseCounts
+                                surahVerseCounts = verseCounts,
+                                startPage = logStartPage,
+                                endPage = shown.endPageNumber,
+                                sourceLabel = logSource
                             )
                             val todayKey = UnlockCardReadingLogStorage.currentDateKey()
                             val todayAyahs = updatedLog.todayStats(todayKey).ayahsCount
@@ -883,16 +972,6 @@ class UnlockAyahOverlayService : Service() {
         actionsRow.addView(markReadBtn)
         actionsRow.addView(openMushafBtn)
         root.addView(actionsRow)
-
-        val ignoreView = TextView(this).apply {
-            text = "تجاهل"
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#6B5B45"))
-            setPadding(dp(8), dp(6), dp(8), 0)
-            setOnClickListener { dismissOverlay(updateCooldown = true) }
-        }
-        root.addView(ignoreView)
 
         try {
             wm.addView(root, windowParams)

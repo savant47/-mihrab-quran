@@ -252,6 +252,58 @@ object UnlockKhatmaCardResolver {
     }
 
     /**
+     * Moves backward from the currently displayed card to the previous Ayah
+     * (or previous full short Surah / last Ayah of previous Surah across boundaries).
+     */
+    fun resolvePreviousCard(
+        surahs: List<ResolverSurah>,
+        currentCard: UnlockCardContent
+    ): UnlockCardContent {
+        if (surahs.isEmpty()) return currentCard
+        val sortedSurahs = surahs.sortedBy { it.number }
+
+        if (currentCard.isKhatmaCompleted) {
+            val lastSurah = sortedSurahs.last()
+            val lastTotal = lastSurah.versesCount.coerceAtLeast(lastSurah.verses.size)
+            return if (shouldDisplayFullShortSurah(lastSurah.number, lastTotal)) {
+                resolveCard(sortedSurahs, lastSurah.number, 1)
+            } else {
+                resolveCard(sortedSurahs, lastSurah.number, lastSurah.verses.size.coerceAtLeast(1))
+            }
+        }
+
+        val (prevSurah, prevAyah) = computePreviousPosition(sortedSurahs, currentCard)
+            ?: return resolveCard(sortedSurahs, sortedSurahs.first().number, 1)
+        return resolveCard(sortedSurahs, prevSurah, prevAyah)
+    }
+
+    /**
+     * Computes the (surahNumber, ayahNumber) immediately preceding [card].
+     * Returns null when already at the very beginning of Surah Al-Fatiha (1:1).
+     */
+    fun computePreviousPosition(
+        surahs: List<ResolverSurah>,
+        card: UnlockCardContent
+    ): Pair<Int, Int>? {
+        if (surahs.isEmpty()) return null
+        val sortedSurahs = surahs.sortedBy { it.number }
+        val idx = sortedSurahs.indexOfFirst { it.number == card.surahNumber }
+        if (idx < 0) return null
+        val startAyah = card.startAyahNumber.coerceAtLeast(1)
+        return if (startAyah > 1) {
+            card.surahNumber to (startAyah - 1)
+        } else {
+            val prevSurah = sortedSurahs.getOrNull(idx - 1) ?: return null
+            val prevTotal = prevSurah.versesCount.coerceAtLeast(prevSurah.verses.size)
+            if (shouldDisplayFullShortSurah(prevSurah.number, prevTotal)) {
+                prevSurah.number to 1
+            } else {
+                prevSurah.number to prevSurah.verses.size.coerceAtLeast(1)
+            }
+        }
+    }
+
+    /**
      * Computes the (surahNumber, ayahNumber) immediately following [card].
      * Returns null when the end of Surah An-Nas (114) has been reached.
      */

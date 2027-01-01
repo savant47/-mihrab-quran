@@ -136,4 +136,66 @@ class UnlockCardReadingLogStorageTest {
         assertEquals(4, snapshot.lifetimeSessionsCount)
         assertTrue(snapshot.sessions.size <= 2)
     }
+
+    @Test
+    fun groupedDays_sortsDaysNewestFirstAndSessionsChronologicallyAndKeepsLegacySummaries() {
+        val legacyOnlyDay = UnlockCardDailyTotal(
+            dateKey = "2026-12-28",
+            ayahsCount = 17,
+            sessionsCount = 17
+        )
+        val prevSessionEarly = UnlockCardReadingSession(
+            timestampMillis = 1_700_000_010_000L,
+            dateKey = "2026-12-30",
+            startSurah = 24,
+            startAyah = 55,
+            endSurah = 24,
+            endAyah = 55,
+            startSurahName = "النور",
+            endSurahName = "النور",
+            ayahCount = 1,
+            startPage = 357,
+            endPage = 357,
+            sourceLabel = "فتح القفل"
+        )
+        val prevSessionLate = UnlockCardReadingSession(
+            timestampMillis = 1_700_000_090_000L,
+            dateKey = "2026-12-30",
+            startSurah = 24,
+            startAyah = 56,
+            endSurah = 24,
+            endAyah = 56,
+            startSurahName = "النور",
+            endSurahName = "النور",
+            ayahCount = 1,
+            startPage = 357,
+            endPage = 357,
+            sourceLabel = "فتح القفل • التنقل بالزر"
+        )
+
+        var snapshot = UnlockCardReadingLogSnapshot(
+            dailyTotals = mapOf(legacyOnlyDay.dateKey to legacyOnlyDay)
+        )
+        snapshot = UnlockCardReadingLogStorage.appendSessionToSnapshot(snapshot, prevSessionLate)
+        snapshot = UnlockCardReadingLogStorage.appendSessionToSnapshot(snapshot, prevSessionEarly)
+
+        val groups = snapshot.groupedDays("2026-12-31")
+        // Expected order: 2026-12-31 (today, empty), 2026-12-30 (2 detailed sessions), 2026-12-28 (legacy summary)
+        assertEquals(3, groups.size)
+        assertEquals("2026-12-31", groups[0].dateKey)
+        assertTrue(groups[0].sessions.isEmpty())
+
+        assertEquals("2026-12-30", groups[1].dateKey)
+        assertEquals(2, groups[1].sessions.size)
+        // Inside a day, sessions are chronological (oldest -> newest)
+        assertEquals(55, groups[1].sessions[0].startAyah)
+        assertEquals(56, groups[1].sessions[1].startAyah)
+        assertEquals("ص 357", groups[1].sessions[0].pageLabelAr)
+        assertEquals("فتح القفل", groups[1].sessions[0].sourceLabel)
+
+        assertEquals("2026-12-28", groups[2].dateKey)
+        assertTrue(groups[2].sessions.isEmpty())
+        assertEquals(17, groups[2].total.ayahsCount)
+        assertEquals(17, groups[2].total.sessionsCount)
+    }
 }

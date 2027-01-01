@@ -19,7 +19,10 @@ data class UnlockCardReadingSession(
     val endAyah: Int,
     val startSurahName: String,
     val endSurahName: String,
-    val ayahCount: Int
+    val ayahCount: Int,
+    val startPage: Int = 0,
+    val endPage: Int = 0,
+    val sourceLabel: String = ""
 ) {
     val surahName: String
         get() = when {
@@ -34,12 +37,26 @@ data class UnlockCardReadingSession(
             startSurah == endSurah -> "آيات $startAyah ← $endAyah"
             else -> "$startSurahName $startAyah ← $endSurahName $endAyah"
         }
+
+    val pageLabelAr: String
+        get() = when {
+            startPage > 0 && endPage > 0 && startPage != endPage -> "ص $startPage-$endPage"
+            startPage > 0 -> "ص $startPage"
+            endPage > 0 -> "ص $endPage"
+            else -> ""
+        }
 }
 
 data class UnlockCardDailyTotal(
     val dateKey: String,
     val ayahsCount: Int,
     val sessionsCount: Int
+)
+
+data class UnlockCardDayGroup(
+    val dateKey: String,
+    val total: UnlockCardDailyTotal,
+    val sessions: List<UnlockCardReadingSession>
 )
 
 data class UnlockCardReadingLogSnapshot(
@@ -63,14 +80,49 @@ data class UnlockCardReadingLogSnapshot(
             .filter { it.dateKey != todayDateKey && (it.ayahsCount > 0 || it.sessionsCount > 0) }
             .sortedByDescending { it.dateKey }
     }
+
+    /**
+     * Groups all recorded sessions and daily totals by dateKey (newest day first),
+     * while sorting sessions inside each day chronologically (oldest -> newest)
+     * so users can review sequence and spot any missed ayah or jump easily.
+     */
+    fun groupedDays(todayDateKey: String): List<UnlockCardDayGroup> {
+        val sessionsByDay = sessions.groupBy { it.dateKey }
+        val allKeys = (dailyTotals.keys + sessionsByDay.keys + todayDateKey)
+            .distinct()
+            .sortedDescending()
+
+        val result = ArrayList<UnlockCardDayGroup>(allKeys.size)
+        for (dateKey in allKeys) {
+            val daySessions = (sessionsByDay[dateKey] ?: emptyList())
+                .sortedBy { it.timestampMillis }
+            val fallbackTotal = UnlockCardDailyTotal(
+                dateKey = dateKey,
+                ayahsCount = daySessions.sumOf { it.ayahCount },
+                sessionsCount = daySessions.size
+            )
+            val total = dailyTotals[dateKey] ?: fallbackTotal
+            if (dateKey != todayDateKey && total.ayahsCount <= 0 && total.sessionsCount <= 0 && daySessions.isEmpty()) {
+                continue
+            }
+            result.add(
+                UnlockCardDayGroup(
+                    dateKey = dateKey,
+                    total = total,
+                    sessions = daySessions
+                )
+            )
+        }
+        return result
+    }
 }
 
 object UnlockCardReadingLogStorage {
     const val PREFS_NAME = "mihrabi_unlock_card_reading_log_prefs"
     private const val KEY_LOG_JSON = "unlock_card_reading_log_json"
 
-    const val MAX_SESSIONS = 250
-    const val MAX_DAILY_DAYS = 60
+    const val MAX_SESSIONS = 5000
+    const val MAX_DAILY_DAYS = 365
 
     private val lock = Any()
     private val _snapshotFlow = MutableStateFlow(UnlockCardReadingLogSnapshot())
@@ -87,6 +139,14 @@ object UnlockCardReadingLogStorage {
         val hour24 = SimpleDateFormat("HH", Locale.US).format(Date(timestampMillis)).toIntOrNull() ?: 0
         val suffix = if (hour24 < 12) "ص" else "م"
         return "${sdf.format(Date(timestampMillis))} $suffix"
+    }
+
+    fun formatExactTimeAr(timestampMillis: Long): String {
+        val date = Date(timestampMillis)
+        val sdf = SimpleDateFormat("h:mm:ss", Locale.US)
+        val hour24 = SimpleDateFormat("HH", Locale.US).format(date).toIntOrNull() ?: 0
+        val suffix = if (hour24 < 12) "ص" else "م"
+        return "${sdf.format(date)} $suffix"
     }
 
     /**
@@ -190,6 +250,9 @@ object UnlockCardReadingLogStorage {
         endAyah: Int,
         endSurahName: String,
         surahVerseCounts: Map<Int, Int>,
+        startPage: Int = 0,
+        endPage: Int = 0,
+        sourceLabel: String = "",
         timestampMillis: Long = System.currentTimeMillis()
     ): UnlockCardReadingLogSnapshot {
         val appCtx = context.applicationContext
@@ -203,7 +266,10 @@ object UnlockCardReadingLogStorage {
             endAyah = endAyah,
             startSurahName = startSurahName,
             endSurahName = endSurahName,
-            ayahCount = count
+            ayahCount = count,
+            startPage = startPage.coerceAtLeast(0),
+            endPage = endPage.coerceAtLeast(0),
+            sourceLabel = sourceLabel.trim()
         )
         synchronized(lock) {
             val current = readFromPrefs(appCtx)
@@ -264,7 +330,10 @@ object UnlockCardReadingLogStorage {
                         endAyah = obj.optInt("endAyah", 1).coerceAtLeast(1),
                         startSurahName = startName,
                         endSurahName = endName,
-                        ayahCount = ayahCount
+                        ayahCount = ayahCount,
+                        startPage = obj.optInt("startPage", 0).coerceAtLeast(0),
+                        endPage = obj.optInt("endPage", 0).coerceAtLeast(0),
+                        sourceLabel = obj.optString("sourceLabel", "")
                     )
                 )
             }
@@ -314,6 +383,9 @@ object UnlockCardReadingLogStorage {
                 put("endSurahName", s.endSurahName)
                 put("surahName", s.surahName)
                 put("ayahCount", s.ayahCount)
+                if (s.startPage > 0) put("startPage", s.startPage)
+                if (s.endPage > 0) put("endPage", s.endPage)
+                if (s.sourceLabel.isNotBlank()) put("sourceLabel", s.sourceLabel)
             }
             sessionsArr.put(obj)
         }
